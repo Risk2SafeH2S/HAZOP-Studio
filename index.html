@@ -10382,7 +10382,19 @@ const App = () => {
     onClick: () => setView(tab.id)
   }, tab.label, tab.badge != null && tab.badge > 0 && /*#__PURE__*/React.createElement("span", {
     className: "nav-count"
-  }, tab.badge)))), ['matrix', 'actions', 'report'].includes(view) && nodes.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }, tab.badge))), /*#__PURE__*/React.createElement("a", {
+    className: "nav-btn",
+    href: "lopa/",
+    target: "_blank",
+    rel: "noopener",
+    title: "Open the LOPA / SIL determination module. It reads this HAZOP study from the browser (press Sync there).",
+    style: {
+      marginLeft: 'auto',
+      textDecoration: 'none',
+      display: 'flex',
+      alignItems: 'center'
+    }
+  }, "\uD83D\uDEE1 LOPA / SIL \u2197")), ['matrix', 'actions', 'report'].includes(view) && nodes.length > 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       padding: '6px 16px',
       background: 'var(--bg-card)',

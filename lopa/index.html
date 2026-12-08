@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Risk2Safe LOPA / SIL — Layer of Protection Analysis &amp; SIL Determination</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg-base:#07101f;--bg-surface:#0e1b2e;--bg-card:#162236;--bg-card2:#1c2d45;--bg-hover:#1e3152;
+  --border:#1d3452;--border2:#264872;--accent:#f59e0b;--accent2:#fbbf24;--blue:#3b82f6;--green:#22c55e;
+  --red:#ef4444;--orange:#f97316;--text1:#e2e8f0;--text2:#94a3b8;--text3:#64748b;
+  --mono:'IBM Plex Mono',Consolas,monospace;--disp:'Rajdhani','Segoe UI',sans-serif;--body:'Inter','Segoe UI',sans-serif;
+}
+body{background:var(--bg-base);color:var(--text1);font-family:var(--body);height:100vh;overflow:hidden;display:flex;flex-direction:column;font-size:13px}
+button{cursor:pointer;border:none;background:none;color:inherit;font:inherit}
+input,select,textarea{font:inherit;color:inherit;background:var(--bg-card2);border:1px solid var(--border2);border-radius:5px;padding:5px 7px;outline:none;width:100%}
+input[type=checkbox]{width:auto;accent-color:var(--accent)}
+input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+select option{background:var(--bg-card)}
+textarea{resize:vertical;min-height:48px;line-height:1.4}
+label{font-size:11px;color:var(--text2);display:block;margin-bottom:3px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+::-webkit-scrollbar{width:7px;height:7px}::-webkit-scrollbar-track{background:var(--bg-surface)}::-webkit-scrollbar-thumb{background:var(--border2);border-radius:3px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 18px;height:50px;background:var(--bg-surface);border-bottom:1px solid var(--border);flex-shrink:0}
+.logo{font-family:var(--disp);font-size:21px;font-weight:700;letter-spacing:.05em;white-space:nowrap}
+.logo span{color:var(--accent)}
+.sub{font-size:12px;color:var(--text3);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav{display:flex;padding:0 4px;background:var(--bg-surface);border-bottom:1px solid var(--border);flex-shrink:0;gap:2px;overflow-x:auto}
+.nav-btn{padding:8px 16px;font-family:var(--disp);font-size:14px;font-weight:600;letter-spacing:.08em;color:var(--text2);border-bottom:2px solid transparent;white-space:nowrap;text-transform:uppercase}
+.nav-btn:hover{color:var(--text1);background:var(--bg-card)}
+.nav-btn.active{color:var(--accent);border-bottom-color:var(--accent)}
+.banner{padding:6px 18px;font-size:12px;font-weight:600;flex-shrink:0}
+.banner.warn{background:#3b2405;color:#fcd34d;border-bottom:1px solid #78350f}
+.main{flex:1;overflow:auto;padding:16px 18px;min-height:0}
+.split{flex:1;display:flex;min-height:0}
+.side{width:330px;flex-shrink:0;border-right:1px solid var(--border);overflow:auto;background:var(--bg-surface)}
+.pane{flex:1;overflow:auto;padding:16px 18px;min-width:0}
+.card{background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:14px}
+.card h3{font-family:var(--disp);font-size:16px;letter-spacing:.05em;color:var(--accent2);margin-bottom:10px;text-transform:uppercase}
+.card h4{font-size:12px;color:var(--text2);margin:12px 0 6px;text-transform:uppercase;letter-spacing:.05em}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:6px;font-weight:500;white-space:nowrap;font-size:12px;border:1px solid var(--border2);background:var(--bg-card2)}
+.btn:hover{background:var(--bg-hover)}
+.btn-primary{background:var(--accent);color:#111;border-color:var(--accent);font-weight:700}
+.btn-primary:hover{background:var(--accent2)}
+.btn-danger{color:#fca5a5;border-color:#7f1d1d}
+.btn-sm{padding:3px 8px;font-size:11px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.row>div{flex:1;min-width:140px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.stat{background:var(--bg-card2);border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+.stat .v{font-family:var(--disp);font-size:26px;font-weight:700}
+.stat .l{font-size:11px;color:var(--text2);text-transform:uppercase;letter-spacing:.05em}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th{background:var(--bg-card2);color:var(--text2);text-align:left;font-weight:600;padding:6px 6px;border:1px solid var(--border);position:sticky;top:0;z-index:1;font-size:11px;text-transform:uppercase;letter-spacing:.03em}
+td{padding:5px 6px;border:1px solid var(--border);vertical-align:top}
+td input,td select,td textarea{padding:3px 5px;font-size:12px}
+tr.sel td{background:var(--bg-hover)}
+.chip{display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;white-space:nowrap}
+.c-NA{background:#1e293b;color:#94a3b8}.c-NONE{background:#14532d;color:#86efac}.c-LIF{background:#365314;color:#d9f99d}
+.c-SIL1{background:#713f12;color:#fde68a}.c-SIL2{background:#7c2d12;color:#fdba74}.c-SIL3{background:#7f1d1d;color:#fca5a5}.c-ESC{background:#4c0519;color:#fda4af;border:1px solid #be123c}
+.muted{color:var(--text3)}.small{font-size:11px}.mono{font-family:var(--mono)}
+.warn-list{margin:6px 0 0 16px;color:#fcd34d;font-size:12px}
+.miss-list{margin:6px 0 0 16px;color:#fca5a5;font-size:12px}
+.calc td:first-child{width:36px;text-align:center;color:var(--text3)}
+.calc td.val{font-family:var(--mono);text-align:right;white-space:nowrap}
+.scen-item{padding:8px 12px;border-bottom:1px solid var(--border);cursor:pointer}
+.scen-item:hover{background:var(--bg-card)}
+.scen-item.active{background:var(--bg-hover);border-left:3px solid var(--accent)}
+.flag{color:var(--orange);font-weight:700}
+.trace{font-size:12px;line-height:1.6}
+.trace b{color:var(--text2);font-weight:600}
+.pill{display:inline-block;background:var(--bg-card2);border:1px solid var(--border);border-radius:4px;padding:1px 6px;margin:2px 4px 2px 0;font-size:11px}
+.tabs-inline{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+.hint{font-size:11px;color:var(--text3);margin-top:3px}
+a{color:var(--accent2)}
+@media print{.nav,.topbar .btns,.side,.btn{display:none!important}body{overflow:visible;height:auto;background:#fff;color:#000}.main,.pane{overflow:visible}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<input type="file" id="fileHazop" accept=".json" style="display:none">
+<input type="file" id="fileLopa" accept=".json" style="display:none">
+<script src="xlsx.full.min.js"></script>
+<script src="lopa-engine.js"></script>
+<script src="lopa-app.js"></script>
+</body>
+</html>

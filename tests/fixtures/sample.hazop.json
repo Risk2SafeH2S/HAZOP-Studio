@@ -1,0 +1,34 @@
+{
+  "app": "Risk2Safe-HAZoP",
+  "version": 3,
+  "study": { "projectName": "Sample Separator Study", "company": "Example Co", "docRef": "SAMPLE-HAZOP-001", "revision": "A" },
+  "nodes": [
+    { "id": "n1", "name": "Node 1 - HP Separator V-100", "type": "Vessel", "fluid": "Crude oil / gas", "conditions": "20 barg, 60 C", "designIntent": "Separate well fluids" }
+  ],
+  "deviations": [
+    {
+      "id": "d1", "nodeId": "n1", "guideWord": "MORE", "parameter": "PRESSURE", "deviation": "MORE PRESSURE", "status": "Open",
+      "causes": [
+        {
+          "id": "c1", "text": "PIC-101 fails, gas outlet PV-101 closes",
+          "initialRisk": { "s": 4, "l": "C", "cat": 2 }, "residualRisk": null, "recommendations": [],
+          "consequences": [
+            { "id": "q1", "text": "Overpressure of V-100, loss of containment, fire", "safeguards": [ { "id": "sg1", "text": "PSV-100 set at design pressure" }, { "id": "sg2", "text": "PAH-102 high pressure alarm" } ], "recommendations": [ { "id": "r1", "text": "Consider high-high pressure trip PZAHH-103 to close inlet SDV" } ], "mitigationBarriers": [] }
+          ]
+        },
+        {
+          "id": "c2", "text": "Inadvertent closure of manual gas outlet valve",
+          "initialRisk": { "s": 4, "l": "D", "cat": 1 }, "residualRisk": null, "recommendations": [],
+          "consequences": [ { "id": "q2", "text": "Overpressure of V-100, rupture", "safeguards": [], "recommendations": [], "mitigationBarriers": [] } ]
+        }
+      ]
+    },
+    {
+      "id": "d2", "nodeId": "n1", "guideWord": "LESS", "parameter": "LEVEL", "status": "Open",
+      "causes": [
+        { "id": "c3", "text": "LIC-104 fails open", "initialRisk": { "s": 2, "l": "C", "cat": 4 }, "recommendations": [],
+          "consequences": [ { "id": "q3", "text": "Minor upset downstream", "safeguards": ["LAL-105 low level alarm"], "recommendations": [] } ] }
+      ]
+    }
+  ]
+}
