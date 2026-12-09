@@ -474,24 +474,6 @@ const SetupView=({study,setStudy})=>{
             style={{minHeight:100,lineHeight:1.6}}/>
         </div>
       </div>
-      {/* ── R2S-SCTA: SCTA scope & definition (EI SCTA §2.3 — define what counts as an SCT) ── */}
-      <div className="card" style={{border:'1px solid #f59e0b44'}}>
-        <div style={{fontSize:15,fontFamily:'var(--disp)',fontWeight:700,color:'#fbbf24',letterSpacing:'0.06em',marginBottom:4,textTransform:'uppercase'}}>👤 Safety Critical Task Analysis (SCTA) Scope</div>
-        <div style={{fontSize:12,color:'var(--text3)',marginBottom:14,lineHeight:1.5}}>
-          Per EI <em>Guidance on human factors safety critical task analysis</em> (2011) §2.3, the team must define what counts as a Safety Critical Task before identification begins — not all tasks are safety critical. Flag human-task causes in the Worksheet (👤 toggle on each cause) and manage the resulting SCT register in the <strong style={{color:'#fbbf24'}}>SCTA</strong> tab.
-        </div>
-        <div className="form-group">
-          <label>SCT Definition &amp; Scope Agreed by Team</label>
-          <textarea value={study.sctDefinition||''} onChange={e=>upd('sctDefinition',e.target.value)}
-            placeholder="Define what this study treats as a Safety Critical Task, e.g.:&#10;A task is safety critical if human failure during the task could initiate, escalate, or fail to control/mitigate a Major Accident Hazard. Scope covers routine operations, maintenance interventions, barrier testing/reinstatement, shift handover and emergency response. Supporting tasks (standards approval, scheduling) are excluded from this phase."
-            style={{minHeight:90,lineHeight:1.6}}/>
-        </div>
-        <div className="form-group" style={{marginTop:10}}>
-          <label>Human Factors / Operations Representation on Team</label>
-          <input value={study.hfRepresentative||''} onChange={e=>upd('hfRepresentative',e.target.value)}
-            placeholder="Name / role of the HF specialist or experienced operations representative supporting the SCTA (EI §2.6.1 group-based approach)"/>
-        </div>
-      </div>
       {/* ── Reference Documents & P&ID Upload ── */}
       <div className="card">
         <div style={{fontSize:15,fontFamily:'var(--disp)',fontWeight:700,color:'var(--accent)',letterSpacing:'0.06em',marginBottom:4,textTransform:'uppercase'}}>Reference Documents</div>
@@ -615,14 +597,308 @@ const SetupView=({study,setStudy})=>{
    The schematic is a simplified aid generated from that list. It is NOT a
    controlled drawing — the P&ID remains the reference document.
    ═══════════════════════════════════════════════════════════════════════ */
+/* ══════════════════════════════════════════════════════════════════════
+   R2S-PID — tag parsing + reading node mark-ups from a marked-up P&ID PDF
+   The node boundary must exist in the PDF as mark-up annotations (coloured
+   lines / shapes) with a "Node N" text note beside a sample of each colour.
+   Everything found is a candidate for the team to confirm, never a fact.
+   ══════════════════════════════════════════════════════════════════════ */
+const NV_SKIP=new Set(['IEC','ISO','API','ASME','NFPA','BS','EN','SIL','REV','CAT','EI','DN','NPS','PN','ANSI','ATEX','ZONE','CLASS','NODE','STEP','TABLE','FIG','ISA','NACE','OPS','MNT','SCT','SCE','HAZOP','LOPA','CCD','DF',
+  'PID','PFD','DWG','SHT','SHEET','NTS','NOTE','NOTES','HOLD','SLOT','WELL','WH','TO','FROM','AND','FOR','AT','OF','IN','ON','NO','NOS','MAX','MIN','TYP','LAM','LAMB','STDS','GNRL','ISSUE','DATE','ITEM','PAGE','RATING','SCH','MM','BAR','BARG','PSI','PSIG','KG','DEG','M','X']);
+const NV_SZ='(?:\\d{1,2}(?:[ \\-]\\d\\/\\d)?|\\d\\/\\d)["”″]';
+/* fresh regex each call — they are global and stateful */
+const nvDwgRe=()=>/(^|[^A-Za-z0-9])([A-Z]{1,6}\d{0,4}-[A-Z]{2,3}-(?:PID|PFD|ISO)-[A-Z0-9]+(?:-[A-Z0-9]+){0,5})/g;
+const nvLineRe=()=>new RegExp('(^|[^A-Za-z0-9\\/])('+NV_SZ+'\\s?-\\s?[A-Z]{1,4}-[A-Z]{0,2}\\d{2,5}[A-Z0-9]*-[A-Z0-9]{2,7}(?:-[A-Z0-9]{1,4})?)(?![A-Za-z0-9])','g');
+const nvEqRe=()=>/(^|[^A-Za-z0-9])([A-Z]{1,3}\d{2,4}-\d{1,3}-[A-Z]{1,4}-\d{2,4}[A-Z]?)(?![A-Za-z0-9])/g;
+const nvSimpleRe=()=>/(^|[^A-Za-z0-9\-])([A-Z]{1,6})([ \-_]?)(\d{2,5}[A-Z]?)(?![A-Za-z0-9]|-[A-Za-z0-9])/g;
+/* L028-21-V-312 → V-312 (the full tag is kept; the short form is what people write in the worksheet) */
+const nvShort=tag=>{const t=String(tag||'').trim();const m=t.toUpperCase().match(/^[A-Z]{1,3}\d{2,4}-\d{1,3}-([A-Z]{1,4})-(\d{2,4}[A-Z]?)$/);return m?m[1]+'-'+m[2]:t;};
+const nvIsDwg=tag=>nvDwgRe().test(' '+String(tag||'').toUpperCase());
+const nvIsLine=tag=>/^\s*(\d|\d\/\d)[\d \-\/]*["”″]/.test(String(tag||''));
+/* Split free text into drawing numbers, line numbers, equipment tags and simple tags */
+const nvTokens=text=>{
+  let t=String(text||'');const out=[];
+  const take=(re,type,fmt)=>{t=t.replace(re,(m,lead,g)=>{out.push({type,text:fmt?fmt(g):g});return lead+' ';});};
+  take(nvDwgRe(),'dwg');
+  take(nvLineRe(),'line',g=>g.replace(/\s/g,'').replace(/[”″]/g,'"'));
+  take(nvEqRe(),'equip');
+  const re=nvSimpleRe();let m;
+  while((m=re.exec(t))){if(NV_SKIP.has(m[2])||/^0+$/.test(m[4]))continue;out.push({type:'tag',text:m[2]+'-'+m[4],glued:!m[3]});}
+  return out;
+};
+/* Tag-like tokens in free text (line numbers and full equipment tags included, drawing numbers dropped) */
+const nvScanTags=text=>nvTokens(text).filter(t=>t.type!=='dwg').map(t=>t.text);
+
+const NV_PDFJS='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+const nvLoadPdfJs=()=>window.pdfjsLib?Promise.resolve(window.pdfjsLib):new Promise((res,rej)=>{
+  const s=document.createElement('script');s.src=NV_PDFJS+'pdf.min.js';
+  s.onload=()=>{if(!window.pdfjsLib){rej(new Error('PDF reader did not start.'));return;}window.pdfjsLib.GlobalWorkerOptions.workerSrc=NV_PDFJS+'pdf.worker.min.js';res(window.pdfjsLib);};
+  s.onerror=()=>rej(new Error('Could not load the PDF reader — it is fetched from cdnjs and needs an internet connection.'));
+  document.head.appendChild(s);
+});
+const nvMul=(m,n)=>[m[0]*n[0]+m[2]*n[1],m[1]*n[0]+m[3]*n[1],m[0]*n[2]+m[2]*n[3],m[1]*n[2]+m[3]*n[3],m[0]*n[4]+m[2]*n[5]+m[4],m[1]*n[4]+m[3]*n[5]+m[5]];
+/* Text strings with positions, rebuilt from the page's drawing operators.
+   (CAD exports draw text one character at a time in Type3 fonts, which the
+   normal text layer returns as blanks.) Coordinates are PDF user space. */
+const nvPidText=async(page,lib)=>{
+  const ol=await page.getOperatorList({annotationMode:0});const O=lib.OPS;
+  const I=[1,0,0,1,0,0];
+  let ctm=I,stack=[];let tm=I,tlm=I,x=0;
+  let f={size:1,fm0:0.001,hs:1,cs:0,ws:0,lead:0,rise:0};
+  const fmCache={};
+  const fm0Of=name=>{if(fmCache[name]!==undefined)return fmCache[name];let v=0.001;try{const fo=page.commonObjs.get(name);if(fo&&fo.fontMatrix&&isFinite(fo.fontMatrix[0])&&fo.fontMatrix[0]!==0)v=fo.fontMatrix[0];}catch(e){}fmCache[name]=v;return v;};
+  const chars=[];
+  const push=()=>{stack.push({ctm,f:{...f}});};
+  const pop=()=>{const s=stack.pop();if(s){ctm=s.ctm;f=s.f;}};
+  const moveText=(dx,dy)=>{tlm=nvMul(tlm,[1,0,0,1,dx,dy]);tm=tlm;x=0;};
+  for(let i=0;i<ol.fnArray.length;i++){
+    const fn=ol.fnArray[i],a=ol.argsArray[i];
+    switch(fn){
+      case O.save:push();break;
+      case O.restore:pop();break;
+      case O.transform:ctm=nvMul(ctm,a);break;
+      case O.paintFormXObjectBegin:push();if(a&&Array.isArray(a[0])&&a[0].length===6)ctm=nvMul(ctm,a[0]);break;
+      case O.paintFormXObjectEnd:pop();break;
+      case O.beginGroup:push();break;
+      case O.endGroup:pop();break;
+      case O.beginText:tm=I;tlm=I;x=0;break;
+      case O.setTextMatrix:tm=tlm=[a[0],a[1],a[2],a[3],a[4],a[5]];x=0;break;
+      case O.moveText:moveText(a[0],a[1]);break;
+      case O.setLeadingMoveText:f.lead=-a[1];moveText(a[0],a[1]);break;
+      case O.setLeading:f.lead=a[0];break;
+      case O.nextLine:moveText(0,-f.lead);break;
+      case O.setFont:f.size=Math.abs(a[1])||1;f.fm0=fm0Of(a[0]);break;
+      case O.setCharSpacing:f.cs=a[0]||0;break;
+      case O.setWordSpacing:f.ws=a[0]||0;break;
+      case O.setHScale:f.hs=(a[0]||100)/100;break;
+      case O.setTextRise:f.rise=a[0]||0;break;
+      case O.showText:{
+        const M=nvMul(ctm,tm);const n=Math.hypot(M[0],M[1])||1;const ux=M[0]/n,uy=M[1]/n;
+        (a[0]||[]).forEach(g=>{
+          if(typeof g==='number'){x+=-g*f.size*0.001*f.hs;return;}
+          if(!g)return;
+          const w=((g.width||0)*f.fm0*f.size+f.cs+(g.isSpace?f.ws:0))*f.hs;
+          const px=M[0]*x+M[2]*f.rise+M[4],py=M[1]*x+M[3]*f.rise+M[5];
+          x+=w;
+          const ex=M[0]*x+M[2]*f.rise+M[4],ey=M[1]*x+M[3]*f.rise+M[5];
+          const u=typeof g.unicode==='string'?g.unicode:'';
+          if(u)chars.push({u,px,py,ex,ey,ux,uy});
+        });
+        break;}
+      default:break;
+    }
+  }
+  /* stitch consecutive characters into strings */
+  const out=[];let cur=null;
+  const flush=()=>{if(cur){const s=cur.s.replace(/[­‐-―−]/g,'-').replace(/\s+/g,' ').trim();if(s)out.push({s,x:(cur.x0+cur.ex)/2,y:(cur.y0+cur.ey)/2,x0:cur.x0,y0:cur.y0,x1:cur.ex,y1:cur.ey,vert:Math.abs(cur.uy)>Math.abs(cur.ux)});}cur=null;};
+  chars.forEach(c=>{
+    const adv=Math.hypot(c.ex-c.px,c.ey-c.py);
+    if(cur){
+      const dx=c.px-cur.ex,dy=c.py-cur.ey;const along=dx*cur.ux+dy*cur.uy,perp=Math.abs(-dx*cur.uy+dy*cur.ux);
+      const a=Math.max(cur.adv,adv,0.5);const same=Math.abs(c.ux*cur.ux+c.uy*cur.uy)>0.97;
+      if(same&&perp<0.5*a&&along>-0.6*a&&along<1.4*a){
+        if(along>0.6*a&&!/\s$/.test(cur.s)&&c.u.trim())cur.s+=' ';
+        cur.s+=c.u;cur.ex=c.ex;cur.ey=c.ey;if(adv>0)cur.adv=cur.adv?(cur.adv*0.7+adv*0.3):adv;return;
+      }
+    }
+    flush();cur={s:c.u,x0:c.px,y0:c.py,ex:c.ex,ey:c.ey,ux:c.ux,uy:c.uy,adv};
+  });
+  flush();
+  return out;
+};
+/* What a string on the drawing is: tag, line number, valve size/rating, reducer, nozzle … */
+const nvPidTokens=s=>{
+  const t=String(s||'').trim().toUpperCase();
+  if(!t||t.length>60)return [];
+  if(/^N\d{1,2}[A-Z]?$/.test(t))return [{type:'nozzle',text:t}];
+  let m=t.match(new RegExp('^('+NV_SZ+')\\s*[\\-,]\\s*(\\d{3,4})\\s*#$'));
+  if(m)return [{type:'valve',text:m[1].replace(/[”″]/g,'"')+'-'+m[2]+'#'}];
+  if(/^\d[\d .\/]*["”″]?\s*X\s*\d[\d .\/]*["”″]?$/.test(t)&&/["”″]/.test(t))return [{type:'reducer',text:t.replace(/\s/g,'').replace(/[”″]/g,'"').replace('X','x')}];
+  if(/^HOSE$/.test(t))return [{type:'hose',text:'Hose'}];
+  if(/VENT TO|ATMOSPH/.test(t))return [{type:'vent',text:'Vent to atmosphere'}];
+  if(/^(LOCAL )?DRAIN$/.test(t))return [{type:'drain',text:t==='DRAIN'?'Drain':'Local drain'}];
+  /* on a drawing, a bare letter+digits with no separator is a pipe class (B013), not a tag */
+  return nvTokens(t).filter(k=>!(k.type==='tag'&&k.glued&&k.text.split('-')[0].length<2));
+};
+const nvSegDist=(px,py,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],L=dx*dx+dy*dy;const t=L===0?0:Math.max(0,Math.min(1,((px-a[0])*dx+(py-a[1])*dy)/L));return {d:Math.hypot(px-(a[0]+t*dx),py-(a[1]+t*dy)),t};};
+/* distance from a point to a route, and how far along the route the nearest point is */
+const nvRouteDist=(px,py,r)=>{
+  if(r.area){const a=r.area;const dx=Math.max(a[0]-px,0,px-a[2]),dy=Math.max(a[1]-py,0,py-a[3]);return {d:Math.hypot(dx,dy),s:px-a[0]};}
+  let best={d:1e9,s:0},acc=0;
+  for(let i=0;i<r.pts.length-1;i++){const a=r.pts[i],b=r.pts[i+1];const q=nvSegDist(px,py,a,b);const L=Math.hypot(b[0]-a[0],b[1]-a[1]);if(q.d<best.d)best={d:q.d,s:acc+q.t*L};acc+=L;}
+  return best;
+};
+const nvRouteLen=r=>{if(!r||!r.pts)return 0;let L=0;for(let i=0;i<r.pts.length-1;i++)L+=Math.hypot(r.pts[i+1][0]-r.pts[i][0],r.pts[i+1][1]-r.pts[i][1]);return L;};
+const nvHex=c=>'#'+[0,1,2].map(i=>('0'+Math.max(0,Math.min(255,Math.round(c[i]||0))).toString(16)).slice(-2)).join('');
+/* Read a marked-up P&ID. data: ArrayBuffer / Uint8Array. Returns {pages:[{no,w,h,sheet,strings}],groups:[{key,hex,label,routes,pages}]} */
+const nvReadPid=async data=>{
+  const lib=await nvLoadPdfJs();
+  const pdf=await lib.getDocument({data}).promise;
+  const pages=[];const groups=new Map();
+  for(let p=1;p<=pdf.numPages;p++){
+    const page=await pdf.getPage(p);const v=page.view;const w=v[2]-v[0],h=v[3]-v[1];const k=Math.max(w,h)/1191;
+    const anns=await page.getAnnotations();
+    const shapes=[];const notes=[];
+    anns.forEach(a=>{
+      const st=a.subtype;
+      if(st==='FreeText'){const txt=((a.textContent&&a.textContent.join(' '))||(a.contentsObj&&a.contentsObj.str)||'').trim();if(txt&&a.rect)notes.push({txt,x:(a.rect[0]+a.rect[2])/2,y:(a.rect[1]+a.rect[3])/2});return;}
+      if(!a.color||!a.rect)return;
+      const pt=q=>Array.isArray(q)?q:[q.x,q.y];
+      const flat=arr=>{if(!arr)return [];if(arr.length&&typeof arr[0]==='number'){const o=[];for(let i=0;i+1<arr.length;i+=2)o.push([arr[i],arr[i+1]]);return o;}return Array.from(arr).map(pt);};
+      const base={page:p,key:nvHex(a.color),rect:a.rect};
+      const diag=Math.hypot(a.rect[2]-a.rect[0],a.rect[3]-a.rect[1]);
+      if(st==='PolyLine'||st==='Polygon'){const pts=flat(a.vertices);if(st==='Polygon'&&pts.length>2)pts.push(pts[0]);if(pts.length>=2)shapes.push({...base,pts,diag});}
+      else if(st==='Line'&&a.lineCoordinates){const c=a.lineCoordinates;shapes.push({...base,pts:[[c[0],c[1]],[c[2],c[3]]],diag});}
+      else if(st==='Ink'&&a.inkLists){a.inkLists.forEach(l=>{const pts=flat(l);if(pts.length>=2)shapes.push({...base,pts,diag});});}
+      else if(st==='Square'||st==='Circle'||st==='Highlight'){shapes.push({...base,area:[Math.min(a.rect[0],a.rect[2]),Math.min(a.rect[1],a.rect[3]),Math.max(a.rect[0],a.rect[2]),Math.max(a.rect[1],a.rect[3])],diag});}
+    });
+    /* legend: a "Node N" text note beside a short sample of the colour */
+    notes.forEach(n=>{
+      if(!/\bnode\b/i.test(n.txt))return;
+      let best=null,bd=80*k;
+      shapes.forEach(s=>{if(s.diag>70*k)return;const d=Math.hypot((s.rect[0]+s.rect[2])/2-n.x,(s.rect[1]+s.rect[3])/2-n.y);if(d<bd){bd=d;best=s;}});
+      if(best){best.legend=true;const g=groups.get(best.key)||{key:best.key,hex:best.key,label:'',routes:[],pages:[]};if(!g.label)g.label=n.txt.replace(/\s+/g,' ');groups.set(best.key,g);}
+    });
+    shapes.forEach(s=>{if(s.legend)return;const g=groups.get(s.key)||{key:s.key,hex:s.key,label:'',routes:[],pages:[]};g.routes.push(s);if(!g.pages.includes(p))g.pages.push(p);groups.set(s.key,g);});
+    let strings=[];
+    if(shapes.some(s=>!s.legend)){try{strings=await nvPidText(page,lib);}catch(e){strings=[];}}
+    /* title-block drawing number: the drawing-number-like string nearest the bottom-right corner */
+    let sheet='';let sb=-1e9;
+    strings.forEach(t=>{if(nvIsDwg(t.s)){const sc=t.x-t.y;if(sc>sb){sb=sc;sheet=t.s;}}});
+    const sm=sheet.match(/-(\d{3})-(\d{2})(?:-\w+)?$/);
+    pages.push({no:p,w,h,k,strings,sheet:sm?('Sht '+sm[1]+' (p'+p+')'):('p'+p),dwg:sheet});
+  }
+  const list=[...groups.values()].filter(g=>g.routes.length>0).map(g=>({...g,label:g.label||('Mark-up '+g.hex)}));
+  return {pages,groups:list,numPages:pdf.numPages};
+};
+/* Candidate items lying on / beside one mark-up colour's routes */
+const nvPidCandidates=(parsed,key)=>{
+  const g=parsed.groups.find(x=>x.key===key);if(!g)return [];
+  const out=[];const seen=new Map();let n=0;
+  parsed.pages.forEach(pg=>{
+    const routes=g.routes.map((r,ri)=>({r,ri})).filter(o=>o.r.page===pg.no);if(!routes.length)return;
+    const k=pg.k;
+    /* instrument bubbles: letters on one line, number on the line below */
+    const used=new Set();const toks=[];
+    const S=pg.strings;
+    S.forEach((a,ai)=>{
+      if(a.vert||!/^[A-Z]{2,5}$/.test(a.s))return;
+      let bj=-1,bd=1e9;
+      S.forEach((b,bi)=>{if(bi===ai||b.vert||used.has(bi)||!/^\d{2,4}[A-Z]?$/.test(b.s))return;const dx=Math.abs(a.x-b.x),dy=a.y-b.y;if(dx<6*k&&dy>2.5*k&&dy<13*k){const d=dx+dy;if(d<bd){bd=d;bj=bi;}}});
+      if(bj>=0&&!NV_SKIP.has(a.s)){used.add(ai);used.add(bj);toks.push({type:'tag',text:a.s+'-'+S[bj].s,x:(a.x+S[bj].x)/2,y:(a.y+S[bj].y)/2});}
+    });
+    S.forEach((t,ti)=>{if(used.has(ti))return;nvPidTokens(t.s).forEach(tok=>toks.push({...tok,x:t.x,y:t.y,x0:t.x0,y0:t.y0,x1:t.x1,y1:t.y1}));});
+    /* a connector label is long: measure from whichever end of it is nearest the line */
+    const near=(tok,r)=>{let q=nvRouteDist(tok.x,tok.y,r);if(tok.type==='dwg'&&tok.x0!==undefined){[[tok.x0,tok.y0],[tok.x1,tok.y1]].forEach(p=>{const z=nvRouteDist(p[0],p[1],r);if(z.d<q.d)q=z;});}return q;};
+    /* an equipment tag written beside an off-sheet connector names where the line goes — it is not equipment on this sheet */
+    const dwgs=toks.filter(t=>t.type==='dwg');
+    toks.forEach(t=>{if(t.type!=='equip')return;const dw=dwgs.find(q=>Math.abs(q.x-t.x)<90*k&&Math.abs(q.y-t.y)<26*k);if(dw){t.skip=true;(dw.refs=dw.refs||[]).push(nvShort(t.text));}});
+    const others=[];parsed.groups.forEach(og=>{if(og.key===key)return;og.routes.forEach(r=>{if(r.page===pg.no)others.push({r,label:og.label});});});
+    toks.forEach(tok=>{
+      if(tok.skip)return;
+      let best=null;routes.forEach(o=>{const q=near(tok,o.r);if(!best||q.d<best.d)best={...q,ri:o.ri};});
+      const d=best.d/k;const type=tok.type;
+      let kind,show,tick;
+      if(type==='line'){kind='line';show=16;tick=7.5;}
+      else if(type==='valve'){kind='mv';show=14;tick=12;}
+      else if(type==='reducer'){kind='reducer';show=10;tick=-1;}
+      else if(type==='nozzle'){kind='nozzle';show=14;tick=9.5;}
+      else if(type==='dwg'){kind='opc';show=35;tick=16;}
+      else if(type==='hose'){kind='hose';show=30;tick=10;}
+      else if(type==='vent'||type==='drain'){kind=type;show=35;tick=28;}
+      else if(type==='equip'){kind=nvGuessKind(tok.text);show=320;tick=75;}
+      else{kind=nvGuessKind(tok.text);
+        if(kind==='tp'){show=70;tick=70;}
+        else if(NV_KINDS[kind]&&NV_KINDS[kind].pos==='inline'){show=45;tick=17;}
+        else{show=55;tick=40;}}
+      if(d>show)return;
+      const c={id:'c'+(n++),x:tok.x,y:tok.y,page:pg.no,sheet:pg.sheet,route:best.ri,s:best.s,d:Math.round(d),type,kind,text:tok.text,tick:d<=tick,conf:d<=tick?(d<=Math.max(8,tick/3)?'on':'near'):'check',refs:tok.refs||null};
+      if(type==='dwg'){let bn=null;S.forEach(q=>{if(q.vert||!/^(FROM|TO)\b/i.test(q.s))return;const dx=Math.abs(q.x-tok.x),dy=Math.abs(q.y-tok.y);if(dx<45*k&&dy<24*k){const dd=dx+2*dy;if(!bn||dd<bn.dd)bn={dd,q};}});
+        if(bn){let note=bn.q.s;if(/^(FROM|TO)$/i.test(note)){const more=S.filter(q=>q!==bn.q&&!q.vert&&Math.abs(q.y-bn.q.y)<2.5*k&&q.x>bn.q.x&&q.x-bn.q.x<75*k).sort((a,b)=>a.x-b.x).map(q=>q.s);note=[note,...more].join(' ');}c.dir=/^FROM/i.test(note)?'in':'out';c.note=note.replace(/\s+/g,' ').trim();}}
+      /* nearer to another node's mark-up than to this one → leave unticked */
+      if(type!=='equip'){let ob=null;others.forEach(o=>{const q=nvRouteDist(tok.x,tok.y,o.r);if(!ob||q.d<ob.d)ob={d:q.d,label:o.label};});if(ob&&ob.d+2*k<best.d){c.tick=false;c.conf='other';c.other=ob.label;}}
+      if(type==='valve'||type==='reducer'||type==='hose'||type==='vent'||type==='drain'||type==='dwg'){out.push(c);return;}
+      const dk=pg.no+'|'+type+'|'+tok.text.replace(/[^A-Z0-9]/gi,'').toUpperCase();
+      const prev=seen.get(dk);
+      if(prev){if(c.d<prev.d){Object.assign(prev,{...c,id:prev.id});}return;}
+      seen.set(dk,c);out.push(c);
+    });
+    /* the vessel a marked line starts or ends at: its label sits inside the vessel, far from the line, so find it through the nozzle */
+    const pc=out.filter(c=>c.page===pg.no);
+    const noz=pc.filter(c=>c.type==='nozzle'&&c.tick).sort((a,b)=>a.route-b.route||a.s-b.s);
+    const ves=pc.filter(c=>c.type==='equip'&&(c.kind==='vessel'||c.kind==='tank'));
+    if(noz.length&&ves.length){const v=ves.reduce((a,b)=>b.d<a.d?b:a),n0=noz[0];const len=nvRouteLen(g.routes[n0.route]);v.tick=true;v.conf='near';v.vessel=true;v.route=n0.route;v.s=n0.s<len/2?n0.s-1:n0.s+1;}
+  });
+  out.sort((a,b)=>a.page-b.page||a.route-b.route||a.s-b.s);
+  return out;
+};
+/* Turn the ticked candidates into node items, with branches inferred from where mark-up lines meet */
+const nvPidBuildItems=(parsed,key,cands)=>{
+  const g=parsed.groups.find(x=>x.key===key);if(!g||!cands.length)return [];
+  const isInline=c=>NV_KINDS[c.kind]&&NV_KINDS[c.kind].pos==='inline';
+  const rows=cands.map(c=>({c,id:uid()}));
+  const blocks=new Map();rows.forEach(r=>{const bk=r.c.route;if(!blocks.has(bk))blocks.set(bk,[]);blocks.get(bk).push(r);});
+  const order=[...blocks.keys()].sort((a,b)=>g.routes[a].page-g.routes[b].page||a-b);
+  const inlOf=ri=>(blocks.get(ri)||[]).filter(r=>isInline(r.c)).sort((a,b)=>a.c.s-b.c.s);
+  const items=[];let first=true;
+  const vesselOf={};rows.forEach(r=>{if(r.c.vessel)vesselOf[r.c.page]=r;});
+  order.forEach(ri=>{
+    const R=g.routes[ri];const pg=parsed.pages.find(p=>p.no===R.page);const k=pg?pg.k:1;
+    const inl=inlOf(ri);const vr=vesselOf[R.page];
+    const att=(blocks.get(ri)||[]).filter(r=>!isInline(r.c)&&!(vr&&r.c.type==='nozzle'));
+    const nz=(blocks.get(ri)||[]).filter(r=>vr&&r.c.type==='nozzle');
+    let from=first?'':'-',to='';
+    if(R.pts&&inl.length){
+      const ends=[R.pts[0],R.pts[R.pts.length-1]];
+      const hit=e=>{let res=null;order.forEach(qi=>{if(qi===ri||res)return;const Q=g.routes[qi];if(Q.page!==R.page||!Q.pts)return;const q=nvRouteDist(e[0],e[1],Q);if(q.d<=9*k){const qin=inlOf(qi);if(qin.length){let b=qin[0];qin.forEach(x=>{if(Math.abs(x.c.s-q.s)<Math.abs(b.c.s-q.s))b=x;});res=b.id;}}});return res;};
+      const hs=hit(ends[0]);
+      if(hs)from=hs;else{const he=hit(ends[1]);if(he){/* only the far end meets another line: draw it as a branch from that point */const len=nvRouteLen(R);(blocks.get(ri)||[]).forEach(r=>{r.c={...r.c,s:len-r.c.s};});inl.reverse();from=he;}}
+      /* a run that reaches a vessel nozzle connects to that vessel */
+      if(vr&&vr.c.route!==ri){const len=nvRouteLen(R);nz.forEach(z=>{if(z.c.s>0.7*len&&!to)to=vr.id;else if(z.c.s<0.3*len&&(from===''||from==='-'))from=vr.id;});}
+    }
+    const mk=(r,extra)=>{const c=r.c;const tagged=c.type==='tag'||c.type==='equip'||c.type==='line'||c.type==='dwg'||c.type==='nozzle';
+      return {id:r.id,tag:tagged?c.text:'',kind:c.kind,position:'',on:'',
+        desc:c.type==='valve'?'Valve — confirm type':c.type==='reducer'?'Reducer':c.type==='dwg'?((c.note?c.note.charAt(0).toUpperCase()+c.note.slice(1).toLowerCase():'Off-sheet connector')+(c.refs&&c.refs.length?' — '+[...new Set(c.refs)].join(', '):'')):(c.type==='hose'||c.type==='vent'||c.type==='drain')?c.text:'',
+        setpoint:(c.type==='valve'||c.type==='reducer')?c.text:'',sheet:c.sheet,pg:c.sheet,px:Math.round(c.x*10)/10,py:Math.round(c.y*10)/10,from:'',to:'',...(c.type==='dwg'?{dir:c.dir||'',ref:c.refs?[...new Set(c.refs)].join(', '):''}:{}),...extra};};
+    const seq=inl.map((r,i)=>({r,kids:[],extra:{from:i===0?from:'',to:i===inl.length-1?to:''}}));
+    const loose=[];
+    /* instruments and tie-ins hang off the nearest line, valve or equipment — not off a connector, vent or reducer */
+    const hosts=seq.filter(q=>!['opc','vent','reducer'].includes(q.r.c.kind));const pool=hosts.length?hosts:seq;
+    att.sort((a,b)=>a.c.s-b.c.s).forEach(r=>{if(!pool.length){loose.push(r);return;}let b=pool[0];pool.forEach(q=>{if(Math.abs(q.r.c.s-r.c.s)<Math.abs(b.r.c.s-r.c.s))b=q;});b.kids.push(r);});
+    seq.forEach(q=>{const par=mk(q.r,q.extra);items.push(par);q.kids.forEach(kd=>items.push(mk(kd,{})));
+      if(q.r.c.vessel)rows.filter(z=>z.c.type==='nozzle'&&z.c.page===q.r.c.page).forEach(z=>items.push(mk(z,{})));});
+    loose.forEach(r=>items.push(mk(r,{})));
+    if(inl.length)first=false;
+  });
+  return items;
+};
+
+/* the mark-up lines of one node, kept with the node so the line diagram can be drawn the way the P&ID is laid out */
+const nvPidGeom=(parsed,key,name)=>{
+  const g=parsed.groups.find(x=>x.key===key);if(!g)return null;const r1=v=>Math.round(v*10)/10;const sheets=[];
+  parsed.pages.forEach(pg=>{const rs=g.routes.filter(r=>r.page===pg.no);if(!rs.length)return;
+    sheets.push({key:pg.sheet,dwg:pg.dwg||'',routes:rs.filter(r=>r.pts).map(r=>r.pts.map(q=>[r1(q[0]),r1(q[1])])),areas:rs.filter(r=>r.area).map(r=>r.area.map(r1))});});
+  return {name:name||'',label:g.label,hex:g.hex,sheets};
+};
+
 const NV_KINDS={
   line:{label:'Pipe / Line',grp:'Piping',pos:'inline',color:'#94a3b8',code:'LINE'},
+  hose:{label:'Hose / Flexible',grp:'Piping',pos:'inline',color:'#94a3b8',code:'HOSE'},
+  reducer:{label:'Reducer',grp:'Piping',pos:'inline',color:'#94a3b8',code:'RED'},
+  opc:{label:'Off-Sheet Connector',grp:'Piping',pos:'inline',color:'#fb923c',code:'OPC'},
+  vent:{label:'Vent to Atmosphere',grp:'Piping',pos:'inline',color:'#94a3b8',code:'VENT'},
+  drain:{label:'Drain',grp:'Piping',pos:'attached',color:'#94a3b8',code:'DRN'},
+  nozzle:{label:'Nozzle',grp:'Piping',pos:'attached',color:'#60a5fa',code:'NOZ'},
+  tp:{label:'Tie-in Point',grp:'Piping',pos:'attached',color:'#f87171',code:'TP'},
   vessel:{label:'Vessel / Separator',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'V'},
   tank:{label:'Storage Tank',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'TK'},
   pump:{label:'Pump',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'P'},
   compressor:{label:'Compressor',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'K'},
   exchanger:{label:'Heat Exchanger',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'E'},
   reactor:{label:'Reactor / Column',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'R'},
+  heater:{label:'Heater / Fired Heater',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'H'},
+  package:{label:'Package / Skid Unit',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'PKG'},
+  strainer:{label:'Strainer / Filter',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'STR'},
   other:{label:'Other Equipment',grp:'Equipment',pos:'inline',color:'#60a5fa',code:'EQ'},
   mv:{label:'Manual Valve',grp:'Valves',pos:'inline',color:'#e2e8f0',code:'MV'},
   edv:{label:'ED / Shutdown Valve',grp:'Valves',pos:'inline',color:'#f87171',code:'EDV'},
@@ -637,44 +913,46 @@ const NV_KINDS={
   inst:{label:'Other Instrument',grp:'Instruments',pos:'attached',color:'#c4b5fd',code:'I'}
 };
 const NV_GROUPS=['Piping','Equipment','Valves','Safety','Instruments'];
-const NV_ABOVE=new Set(['psv','pg','pt','tt','lt','ft','inst']);
+const NV_ABOVE=new Set(['psv','pg','pt','tt','lt','ft','inst','tp']);
 const NV_VALVES=new Set(['mv','edv','cv','nrv']);
 const NV_PROTECTIVE=new Set(['psv','edv']);
 /* symbol extents: half-width, height above pipe, height below pipe */
-const NV_EXT={line:{hw:0,ht:4,hb:4},vessel:{hw:48,ht:22,hb:22},tank:{hw:32,ht:36,hb:28},pump:{hw:20,ht:20,hb:20},compressor:{hw:24,ht:22,hb:22},exchanger:{hw:24,ht:24,hb:24},reactor:{hw:22,ht:34,hb:34},other:{hw:30,ht:18,hb:18},mv:{hw:14,ht:10,hb:10},edv:{hw:14,ht:32,hb:10},cv:{hw:14,ht:29,hb:10},nrv:{hw:12,ht:10,hb:10}};
+const NV_EXT={strainer:{hw:13,ht:11,hb:11},hose:{hw:0,ht:7,hb:7},reducer:{hw:10,ht:9,hb:9},opc:{hw:34,ht:11,hb:11},vent:{hw:10,ht:26,hb:4},heater:{hw:30,ht:22,hb:22},package:{hw:38,ht:22,hb:22},line:{hw:0,ht:4,hb:4},vessel:{hw:48,ht:22,hb:22},tank:{hw:32,ht:36,hb:28},pump:{hw:20,ht:20,hb:20},compressor:{hw:24,ht:22,hb:22},exchanger:{hw:24,ht:24,hb:24},reactor:{hw:22,ht:34,hb:34},other:{hw:30,ht:18,hb:18},mv:{hw:14,ht:10,hb:10},edv:{hw:14,ht:32,hb:10},cv:{hw:14,ht:29,hb:10},nrv:{hw:12,ht:10,hb:10}};
 const nvItems=node=>Array.isArray(node&&node.items)?node.items:[];
 const nvKind=it=>NV_KINDS[it.kind]||NV_KINDS.other;
 const nvPos=it=>it.position==='inline'||it.position==='attached'?it.position:nvKind(it).pos;
 const nvNorm=t=>String(t||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 const nvTrunc=(s,n)=>{s=String(s||'');return s.length>n?s.substring(0,n-1)+'…':s;};
-/* Regex that finds a tag in free text, tolerant of spaces/hyphens, without matching PSV-10 inside PSV-101 */
+/* both spellings of a tag — L028-21-V-312 and V-312 — normalised for comparison */
+const nvKeys=tag=>{const a=nvNorm(tag),b=nvNorm(nvShort(tag));return a?(b&&b!==a?[a,b]:[a]):[];};
+/* what the schematic prints under a symbol */
+const nvDisp=it=>{const t=String(it.tag||'');if(it.kind==='opc'){const m=t.match(/-(\d{3})-(\d{2})(?:-\w+)?$/);if(m)return '\u21e2 Sht '+m[1];}return nvShort(t);};
+/* Regex that finds a tag in free text (either spelling), tolerant of spaces/hyphens, without matching PSV-10 inside PSV-101 */
 const nvTagRe=tag=>{
-  const toks=String(tag||'').toUpperCase().match(/[A-Z]+|\d+/g)||[];
-  if(toks.join('').length<2)return null;
-  return new RegExp('(^|[^A-Za-z0-9])'+toks.join('[\\s\\-_/.]*')+'(?![A-Za-z0-9])','i');
-};
-const NV_SKIP=new Set(['IEC','ISO','API','ASME','NFPA','BS','EN','SIL','REV','CAT','EI','DN','NPS','PN','ANSI','ATEX','ZONE','CLASS','NODE','STEP','TABLE','FIG','ISA','NACE','OPS','MNT','SCT','SCE','HAZOP','LOPA','CCD','DF']);
-/* Find tag-like tokens (UPPERCASE letters + 2-5 digits) in free text */
-const nvScanTags=text=>{
-  const out=[];const re=/(?:^|[^A-Za-z0-9])([A-Z]{1,6})[ \-_]?(\d{2,5}[A-Z]?)(?![A-Za-z0-9])/g;let m;const t=String(text||'');
-  while((m=re.exec(t))){if(NV_SKIP.has(m[1]))continue;out.push(m[1]+'-'+m[2]);}
-  return out;
+  const forms=[...new Set([String(tag||''),nvShort(tag)])].map(f=>f.toUpperCase().match(/[A-Z]+|\d+/g)||[]).filter(t=>t.join('').length>=2).map(t=>t.join('[\\s\\-_/."]*'));
+  if(!forms.length)return null;
+  return new RegExp('(^|[^A-Za-z0-9])(?:'+forms.join('|')+')(?![A-Za-z0-9])','i');
 };
 const nvGuessKind=tag=>{
   const t=String(tag||'').toUpperCase().trim();
+  if(nvIsDwg(t))return 'opc';
   if(/^\d/.test(t))return 'line';
-  const p=(t.match(/^[A-Z]+/)||[''])[0];
+  const p=(nvShort(t).match(/^[A-Z]+/)||[''])[0];
+  if(p==='TP')return 'tp';
   if(/^(PSV|PRV|PSE|TSV|TRV|PVRV|RV|RD)$/.test(p))return 'psv';
   if(/^(ESDV|SDV|BDV|EDV|XV|UV|XZV|ESV|SSV|HIPPS|MOV|ROV|EIV|XSV)$/.test(p))return 'edv';
   if(/^(LV|PV|FV|TV|LCV|PCV|FCV|TCV|HCV)$/.test(p))return 'cv';
-  if(/^(NRV|CHV|CKV)$/.test(p))return 'nrv';
-  if(/^(HV|MV|BV|GV|IV)$/.test(p))return 'mv';
+  if(/^(NRV|CHV|CKV|FSV|NR)$/.test(p))return 'nrv';
+  if(/^(HV|MV|BV|GV|IV|BTV|BFV|GLV|NV|DBB|PLV)$/.test(p))return 'mv';
   if(/^(PG|PI)$/.test(p))return 'pg';
   if(/^(TK|T)$/.test(p))return 'tank';
   if(/^(P|PP|PU)$/.test(p))return 'pump';
   if(/^(K|KC|CP)$/.test(p))return 'compressor';
   if(/^(E|HX|HE|EA|AC)$/.test(p))return 'exchanger';
   if(/^(R|RX|COL)$/.test(p))return 'reactor';
+  if(/^(ST|STR|FIL)$/.test(p))return 'strainer';
+  if(/^(H|FH|HTR)$/.test(p))return 'heater';
+  if(/^(A|PK|PKG|SK|U)$/.test(p))return 'package';
   if(/^(V|D|VS|SEP|C|S|F|FL)$/.test(p))return 'vessel';
   if(/^PD?[TISAZ]/.test(p))return 'pt';
   if(/^T[TIESAZW]/.test(p))return 'tt';
@@ -682,7 +960,7 @@ const nvGuessKind=tag=>{
   if(/^F[TIESAQZ]/.test(p))return 'ft';
   return p.length>=2?'inst':'other';
 };
-const nvTip=it=>[it.tag||'(no tag)',nvKind(it).label,it.desc,it.setpoint&&('Set point / size: '+it.setpoint)].filter(Boolean).join(' — ');
+const nvTip=it=>[it.tag||'(no tag)',nvKind(it).label,it.desc,it.setpoint&&('Set point / size: '+it.setpoint),it.sheet].filter(Boolean).join(' — ');
 const nvSplit=it=>{
   const t=String(it.tag||'').toUpperCase().trim();
   const m=t.match(/^([A-Z]{1,5})[\s\-_]*(.*)$/);
@@ -725,6 +1003,13 @@ const NvInlineSymbol=({kind,cx,cy,w,col,sel})=>{
     case 'compressor':return <path d={`M${cx-24},${cy-22} L${cx+24},${cy-11} L${cx+24},${cy+11} L${cx-24},${cy+22} Z`} {...p}/>;
     case 'exchanger':return <g><circle cx={cx} cy={cy} r={24} {...p}/><polyline points={`${cx-24},${cy} ${cx-10},${cy} ${cx-4},${cy-12} ${cx+4},${cy+12} ${cx+10},${cy} ${cx+24},${cy}`} fill="none" stroke={col} strokeWidth={1.5} strokeLinejoin="round"/></g>;
     case 'reactor':return <rect x={cx-22} y={cy-34} width={44} height={68} rx={22} {...p}/>;
+    case 'heater':return <g><rect x={cx-30} y={cy-22} width={60} height={44} rx={3} {...p}/><path d={`M${cx-12},${cy+12} C${cx-18},${cy-2} ${cx-4},${cy-2} ${cx-8},${cy-14} C${cx+6},${cy-6} ${cx+2},${cy+2} ${cx+8},${cy-4} C${cx+16},${cy+4} ${cx+12},${cy+10} ${cx+12},${cy+12} Z`} fill="none" stroke={col} strokeWidth={1.4} strokeLinejoin="round"/></g>;
+    case 'package':return <rect x={cx-38} y={cy-22} width={76} height={44} rx={3} fill={fill} stroke={col} strokeWidth={sw} strokeDasharray="6,4"/>;
+    case 'hose':{const x0=cx-w/2+10,x1=cx+w/2-10,n=Math.max(6,Math.round((x1-x0)/8));const pts=[];for(let i=0;i<=n;i++)pts.push((x0+(x1-x0)*i/n)+','+(cy+(i===0||i===n?0:(i%2?-6:6))));return <g><line x1={x0} y1={cy} x2={x1} y2={cy} stroke={fill} strokeWidth={7}/><polyline points={pts.join(' ')} fill="none" stroke={col} strokeWidth={sel?3:2} strokeLinejoin="round"/></g>;}
+    case 'strainer':return <g><rect x={cx-13} y={cy-11} width={26} height={22} rx={3} {...p}/><line x1={cx-13} y1={cy+11} x2={cx+13} y2={cy-11} stroke={col} strokeWidth={1.4} strokeDasharray="3,2"/></g>;
+    case 'reducer':return <path d={`M${cx-10},${cy-9} L${cx+10},${cy-4} L${cx+10},${cy+4} L${cx-10},${cy+9} Z`} {...p}/>;
+    case 'opc':return <path d={`M${cx-34},${cy-11} L${cx+22},${cy-11} L${cx+34},${cy} L${cx+22},${cy+11} L${cx-34},${cy+11} Z`} {...p}/>;
+    case 'vent':return <g><line x1={cx} y1={cy} x2={cx} y2={cy-20} stroke={col} strokeWidth={3}/><path d={`M${cx-9},${cy-16} L${cx},${cy-27} L${cx+9},${cy-16}`} fill="none" stroke={col} strokeWidth={sw} strokeLinejoin="round"/></g>;
     case 'mv':return <path d={bow} {...p}/>;
     case 'edv':return <g><line x1={cx} y1={cy} x2={cx} y2={cy-18} stroke={col} strokeWidth={1.5}/><rect x={cx-9} y={cy-32} width={18} height={14} fill={col} fillOpacity={0.3} stroke={col} strokeWidth={1.5}/><path d={bow} {...p}/></g>;
     case 'cv':return <g><line x1={cx} y1={cy} x2={cx} y2={cy-18} stroke={col} strokeWidth={1.5}/><path d={`M${cx-11},${cy-18} A11,11 0 0 1 ${cx+11},${cy-18} Z`} fill={col} fillOpacity={0.3} stroke={col} strokeWidth={1.5}/><path d={bow} {...p}/></g>;
@@ -744,10 +1029,11 @@ const NvLabel=({x,y,size,fill,weight,children,mono})=>(
 
 /* ── Generated schematic ── */
 const NodeSchematic=({items,selId,onSelect,citedIds,uncreditedIds})=>{
-  const BG='#0e1b2e';
+  const BG='#0e1b2e',PIPE='#475569';
   const inl=items.filter(i=>nvPos(i)==='inline');
   const inline=inl.length?inl:[{id:'__pipe',tag:'',kind:'line',virtual:true}];
-  const byTag=new Map();inline.forEach(i=>{const k=nvNorm(i.tag);if(k&&!byTag.has(k))byTag.set(k,i);});
+  const byTag=new Map();inline.forEach(i=>nvKeys(i.tag).forEach(k=>{if(!byTag.has(k))byTag.set(k,i);}));
+  const byId=new Map(inline.map(i=>[i.id,i]));
   const att={};inline.forEach(i=>{att[i.id]={above:[],below:[]};});
   let last=null;
   items.forEach(it=>{
@@ -756,37 +1042,65 @@ const NodeSchematic=({items,selId,onSelect,citedIds,uncreditedIds})=>{
     (NV_ABOVE.has(it.kind)?att[par.id].above:att[par.id].below).push(it);
   });
   const anyAbove=inline.some(i=>att[i.id].above.length>0),anyBelow=inline.some(i=>att[i.id].below.length>0);
-  const TOP=anyAbove?150:66,BOT=anyBelow?142:64,ROWH=TOP+BOT;
-  const slots=inline.map(it=>{
+  const hasRet=inline.some(i=>i.to&&i.to!==i.id&&byId.has(i.to));
+  const mkSlot=it=>{
     const e=NV_EXT[it.kind]||NV_EXT.other,a=att[it.id];
-    const base=it.kind==='line'?120:NV_VALVES.has(it.kind)?92:2*e.hw+72;
+    const base=(it.kind==='line'||it.kind==='hose')?120:NV_VALVES.has(it.kind)?92:it.kind==='reducer'?64:2*e.hw+72;
     return {it,e,a,w:Math.max(base,a.above.length*46+24,a.below.length*62+24)};
+  };
+  /* runs: an item continues the run of the item above it, unless it names another item to branch from or starts a separate run */
+  const chains=[];
+  inline.forEach((it,idx)=>{
+    const f=it.from||'';const prev=idx>0?inline[idx-1]:null;
+    const anchor=f&&f!=='-'&&f!==it.id&&byId.has(f)?f:null;
+    if(idx===0||f==='-'||(anchor&&(!prev||anchor!==prev.id)))chains.push({anchor,items:[it]});else chains[chains.length-1].items.push(it);
   });
-  const MAXW=1000;const rows=[[]];let acc=0;
-  slots.forEach(s=>{if(acc+s.w>MAXW&&rows[rows.length-1].length){rows.push([]);acc=0;}rows[rows.length-1].push(s);acc+=s.w;});
-  const rowW=rows.map(r=>r.reduce((x,s)=>x+s.w,0));
-  const X0=54;
-  const VW=rows.length>1?1100:Math.max(520,rowW[0]+X0*2);
-  const VH=rows.length*ROWH+8;
-  const PIPE='#475569';
+  const MAXW=1000,X0=70;const rows=[];
+  chains.forEach((ch,ci)=>{
+    let cur=null,acc=0;const ind=ch.anchor?34:0;
+    ch.items.forEach(it=>{const sl=mkSlot(it);if(!cur||(acc+sl.w>MAXW-ind&&cur.slots.length)){cur={ci,ch,slots:[],first:!cur,last:false,ind};rows.push(cur);acc=0;}cur.slots.push(sl);acc+=sl.w;});
+    cur.last=true;
+  });
+  const pos=new Map();
+  let yAcc=0;
+  rows.forEach((r,ri)=>{const ab=r.slots.some(sl=>sl.a.above.length>0),bl=r.slots.some(sl=>sl.a.below.length>0);r.top=(ab?150:66)+(hasRet?16:0);r.bot=(bl?142:64)+16;r.h=r.top+r.bot;r.ri=ri;r.y0=yAcc;yAcc+=r.h;r.pipeY=r.y0+r.top;let x=X0+r.ind;r.x0=x;r.cells=r.slots.map(sl=>{const c={...sl,cx:x+sl.w/2,x0:x,x1:x+sl.w,pipeY:r.pipeY,row:r};x+=sl.w;pos.set(sl.it.id,c);return c;});r.xEnd=x;});
+  const VW=Math.max(520,Math.max(...rows.map(r=>r.xEnd))+110);
+  const VH=yAcc+8;
+  const rets=[];inline.forEach(it=>{if(it.to&&it.to!==it.id&&pos.has(it.to))rets.push({s:pos.get(it.id),t:pos.get(it.to)});});
+  const retFrom=new Set(rets.map(r=>r.s.it.id));
+  const TERMINAL=new Set(['opc','vent']);
   const click=it=>e=>{e.stopPropagation();if(!it.virtual)onSelect(it.id===selId?null:it.id);};
   return(
     <svg viewBox={`0 0 ${VW} ${VH}`} style={{width:'100%',maxWidth:Math.round(VW*1.25),height:'auto',display:'block',userSelect:'none'}} xmlns="http://www.w3.org/2000/svg" onClick={()=>onSelect(null)}>
       <defs>
         <marker id="nv-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 Z" fill={PIPE}/></marker>
       </defs>
-      {rows.map((row,ri)=>{
-        const pipeY=ri*ROWH+TOP;const xEnd=X0+rowW[ri];const lastRow=ri===rows.length-1;
-        let x=X0;
-        const cells=row.map(s=>{const cx=x+s.w/2;x+=s.w;return {...s,cx};});
+      {/* branches: a tee after the item the run branches from, down to the run's own row */}
+      {rows.filter(r=>r.first&&r.ch.anchor&&pos.has(r.ch.anchor)).map(r=>{
+        const A=pos.get(r.ch.anchor);const xm=24+(r.ci%6)*7;const ax=A.x1-6;const gy=A.row.y0+A.row.h-6-(r.ci%3)*4;
+        return <g key={'br'+r.ci}><polyline points={`${ax},${A.pipeY} ${ax},${gy} ${xm},${gy} ${xm},${r.pipeY} ${r.x0},${r.pipeY}`} fill="none" stroke={PIPE} strokeWidth={3} strokeLinejoin="round"/><circle cx={ax} cy={A.pipeY} r={4.5} fill={PIPE}/></g>;
+      })}
+      {/* returns: a run that ends by going back into an item listed elsewhere (loops, recycle, return to vessel) */}
+      {rets.map((rt,i)=>{
+        const S=rt.s,T=rt.t;const sx=S.x1-6,tx=T.x0+6;const gy=S.row.y0+S.row.h-20-(i%3)*4;const xr=VW-28-(i%6)*7;const ty=T.row.y0+7+(i%3)*4;
+        return <polyline key={'rt'+i} points={`${sx},${S.pipeY} ${sx},${gy} ${xr},${gy} ${xr},${ty} ${tx},${ty} ${tx},${T.pipeY-5}`} fill="none" stroke={PIPE} strokeWidth={3} strokeLinejoin="round" markerEnd="url(#nv-arrow)"/>;
+      })}
+      {rows.map(row=>{
+        const ri=row.ri,pipeY=row.pipeY,xEnd=row.xEnd;
+        const fc=row.cells[0],lc=row.cells[row.cells.length-1];
+        const ends=row.last;const term=TERMINAL.has(lc.it.kind),ret=retFrom.has(lc.it.id);const closed=ends&&(term||ret);
+        const startTerm=row.first&&TERMINAL.has(fc.it.kind);
+        const xs=row.first?(row.ch.anchor?row.x0:(startTerm?fc.cx:X0-30)):14;
+        const xe=ends?(ret?xEnd-6:term?lc.cx:xEnd+34):xEnd+16;
+        const sheet=row.first&&fc.it.sheet;
         return(
           <g key={ri}>
-            {/* main flow line */}
-            <line x1={ri===0?14:30} y1={pipeY} x2={lastRow?xEnd+34:xEnd+16} y2={pipeY} stroke={PIPE} strokeWidth={3} markerEnd={lastRow?'url(#nv-arrow)':undefined}/>
-            {ri===0&&<NvLabel x={30} y={pipeY-10} size={8} fill="#64748b" weight={700}>IN</NvLabel>}
-            {lastRow&&<NvLabel x={xEnd+26} y={pipeY-10} size={8} fill="#64748b" weight={700}>OUT</NvLabel>}
-            {!lastRow&&<polyline points={`${xEnd+16},${pipeY} ${VW-14},${pipeY} ${VW-14},${(ri+1)*ROWH+4} 14,${(ri+1)*ROWH+4} 14,${(ri+1)*ROWH+TOP} 30,${(ri+1)*ROWH+TOP}`} fill="none" stroke={PIPE} strokeWidth={3} strokeDasharray="7,5" opacity={0.7}/>}
-            {cells.map(({it,e,a,w,cx})=>{
+            <line x1={xs} y1={pipeY} x2={xe} y2={pipeY} stroke={PIPE} strokeWidth={3} markerEnd={ends&&!closed?'url(#nv-arrow)':undefined}/>
+            {row.first&&!row.ch.anchor&&!startTerm&&<NvLabel x={X0-16} y={pipeY-10} size={8} fill="#64748b" weight={700}>IN</NvLabel>}
+            {ends&&!closed&&<NvLabel x={xEnd+26} y={pipeY-10} size={8} fill="#64748b" weight={700}>OUT</NvLabel>}
+            {sheet&&<text x={row.x0-2} y={pipeY+16} textAnchor="end" fontSize={8} fontWeight={700} fill="#94a3b8" fontFamily="system-ui,sans-serif" stroke={BG} strokeWidth={4} paintOrder="stroke">{nvTrunc(sheet,22)}</text>}
+            {!ends&&<polyline points={`${xEnd+16},${pipeY} ${VW-14},${pipeY} ${VW-14},${rows[ri+1].y0+4} 14,${rows[ri+1].y0+4} 14,${rows[ri+1].pipeY}`} fill="none" stroke={PIPE} strokeWidth={3} strokeDasharray="7,5" opacity={0.7}/>}
+            {row.cells.map(({it,e,a,w,cx})=>{
               const k=nvKind(it),col=k.color,sel=it.id===selId,cited=citedIds.has(it.id);
               const aboveY=pipeY-96,belowY=pipeY+80;
               return(
@@ -811,7 +1125,7 @@ const NodeSchematic=({items,selId,onSelect,citedIds,uncreditedIds})=>{
                           </g>
                         ):(
                           <g>
-                            <circle cx={bx} cy={aboveY} r={17} fill={BG} stroke={ac} strokeWidth={asel?2.5:1.6}/>
+                            {ai.kind==='tp'?<polygon points={`${bx-19},${aboveY} ${bx-10},${aboveY-15} ${bx+10},${aboveY-15} ${bx+19},${aboveY} ${bx+10},${aboveY+15} ${bx-10},${aboveY+15}`} fill={BG} stroke={ac} strokeWidth={asel?2.5:1.6} strokeLinejoin="round"/>:<circle cx={bx} cy={aboveY} r={17} fill={BG} stroke={ac} strokeWidth={asel?2.5:1.6}/>}
                             <text x={bx} y={aboveY-2} textAnchor="middle" fontSize={9} fontWeight={700} fill={ac} fontFamily="system-ui,sans-serif">{sp.a}</text>
                             <text x={bx} y={aboveY+9} textAnchor="middle" fontSize={8} fill="#e2e8f0" fontFamily="IBM Plex Mono,monospace">{sp.b}</text>
                           </g>
@@ -840,7 +1154,7 @@ const NodeSchematic=({items,selId,onSelect,citedIds,uncreditedIds})=>{
                         ):(
                           <g><rect x={bx-22} y={belowY-12} width={44} height={24} rx={4} fill={BG} stroke={bc} strokeWidth={bsel?2.5:1.6}/><text x={bx} y={belowY+3} textAnchor="middle" fontSize={8} fontWeight={700} fill={bc} fontFamily="system-ui,sans-serif">{bk.code}</text></g>
                         )}
-                        <NvLabel x={bx} y={belowY+(isValve?40:26)} size={9} fill={bc} weight={700} mono>{nvTrunc(bi.tag||bk.code,11)}</NvLabel>
+                        <NvLabel x={bx} y={belowY+(isValve?40:26)} size={9} fill={bc} weight={700} mono>{nvTrunc(nvDisp(bi)||bi.desc||bk.code,11)}</NvLabel>
                         {uncreditedIds.has(bi.id)&&<g><circle cx={bx+18} cy={belowY-16} r={7} fill="#7f1d1d" stroke="#ef4444" strokeWidth={1}/><text x={bx+18} y={belowY-13} textAnchor="middle" fontSize={9} fontWeight={800} fill="#fca5a5">!</text></g>}
                       </g>
                     );
@@ -850,7 +1164,7 @@ const NodeSchematic=({items,selId,onSelect,citedIds,uncreditedIds})=>{
                     {!it.virtual&&<title>{nvTip(it)}</title>}
                     <NvHalo x={cx} y={pipeY-(e.ht-e.hb)/2} r={Math.max(e.hw,(e.ht+e.hb)/2,16)+9} sel={sel} cited={cited}/>
                     <NvInlineSymbol kind={it.kind} cx={cx} cy={pipeY} w={w} col={col} sel={sel}/>
-                    {!it.virtual&&<NvLabel x={cx} y={pipeY+e.hb+16} size={10} fill={col} weight={700} mono>{nvTrunc(it.tag||k.code,Math.max(10,Math.floor(w/7)))}</NvLabel>}
+                    {!it.virtual&&<NvLabel x={cx} y={pipeY+e.hb+16} size={10} fill={col} weight={700} mono>{nvTrunc(nvDisp(it)||it.setpoint||k.code,Math.max(10,Math.floor(w/7)))}</NvLabel>}
                     {!it.virtual&&it.desc&&<NvLabel x={cx} y={pipeY+e.hb+28} size={8} fill="#64748b" weight={500}>{nvTrunc(it.desc,Math.max(12,Math.floor(w/5)))}</NvLabel>}
                     {uncreditedIds.has(it.id)&&<g><circle cx={cx+e.hw+6} cy={pipeY-e.ht-4} r={7} fill="#7f1d1d" stroke="#ef4444" strokeWidth={1}/><text x={cx+e.hw+6} y={pipeY-e.ht-1} textAnchor="middle" fontSize={9} fontWeight={800} fill="#fca5a5">!</text></g>}
                   </g>
@@ -864,8 +1178,184 @@ const NodeSchematic=({items,selId,onSelect,citedIds,uncreditedIds})=>{
   );
 };
 
+/* ── Line diagram: the node drawn the way its mark-up runs on the P&ID (simplified, not to scale) ── */
+const NV_LD_BOX=new Set(['vessel','tank','reactor']);
+const NV_LD_FLAT=new Set(['pump','compressor','exchanger','heater','package','other','vent']);
+const nvLineLayout=(items,geom)=>{
+  const panels=[];const placed=new Set();let yAcc=0,VW=520;
+  ((geom&&geom.sheets)||[]).forEach(sh=>{
+    const its=items.filter(i=>i.pg===sh.key&&isFinite(i.px)&&isFinite(i.py)&&i.px!==''&&i.py!=='');
+    if(!sh.routes.length&&!sh.areas.length)return;
+    let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;const ext=(x,y)=>{x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);};
+    sh.routes.forEach(r=>r.forEach(q=>ext(q[0],q[1])));sh.areas.forEach(a=>{ext(a[0],a[1]);ext(a[2],a[3]);});its.forEach(i=>ext(+i.px,+i.py));
+    const PAD=38;x0-=PAD;y0-=PAD;x1+=PAD;y1+=PAD;
+    const sc=Math.max(1.25,Math.min(2.4,860/(x1-x0)));
+    const T=(x,y)=>[(x-x0)*sc,(y1-y)*sc];const W=(x1-x0)*sc,H=(y1-y0)*sc;
+    const R=sh.routes.map(r=>r.map(q=>T(q[0],q[1])));
+    const proj=(x,y)=>{let b=null;R.forEach(r=>{for(let i=0;i<r.length-1;i++){const q=nvSegDist(x,y,r[i],r[i+1]);if(!b||q.d<b.d){const a=r[i],c=r[i+1];b={d:q.d,x:a[0]+q.t*(c[0]-a[0]),y:a[1]+q.t*(c[1]-a[1]),ang:Math.atan2(c[1]-a[1],c[0]-a[0])*180/Math.PI};}}});return b||{d:0,x,y,ang:0};};
+    const ends=[];R.forEach(r=>{ends.push(r[0],r[r.length-1]);});
+    const nvNearEnd=(x,y,lim)=>{let er=null,ed=lim;R.forEach((r,ri)=>[0,1].forEach(ei=>{const q=ei?r[r.length-1]:r[0];const d=Math.hypot(q[0]-x,q[1]-y);if(d<ed){ed=d;er=[ri,ei];}}));return er;};
+    const nodes=[],stubs=[];
+    const noz=its.filter(i=>i.kind==='nozzle').map(n=>T(+n.px,+n.py));const nVes=its.filter(i=>NV_LD_BOX.has(i.kind)).length;
+    its.forEach(it=>{
+      placed.add(it.id);const [x,y]=T(+it.px,+it.py);const k=it.kind;
+      if(NV_LD_BOX.has(k)){
+        const pts=[[x,y],...noz.filter(q=>nVes===1||Math.hypot(q[0]-x,q[1]-y)<170*sc)];
+        const xs=pts.map(q=>q[0]),ys=pts.map(q=>q[1]);const ax=Math.min(...xs),bx=Math.max(...xs),ay=Math.min(...ys),by=Math.max(...ys);
+        const w=Math.max(160,bx-ax+16),h=Math.max(60,by-ay+16),cx=(ax+bx)/2,cy=(ay+by)/2;
+        ends.forEach(e=>{const qx=Math.max(cx-w/2,Math.min(cx+w/2,e[0])),qy=Math.max(cy-h/2,Math.min(cy+h/2,e[1]));const d=Math.hypot(qx-e[0],qy-e[1]);if(d>0&&d<110)stubs.push([e[0],e[1],qx,qy]);});
+        nodes.push({it,t:'box',x:cx,y:cy,w,h});
+      }else if(k==='line'){const q=proj(x,y);nodes.push({it,t:'line',x:q.x,y:q.y,vert:Math.abs(Math.sin(q.ang*Math.PI/180))>0.7});}
+      else if(k==='opc'){const er=nvNearEnd(x,y,150);let e=er?(er[1]?R[er[0]][R[er[0]].length-1]:R[er[0]][0]):null;if(!e){const q=proj(x,y);e=[q.x,q.y];}stubs.push([e[0],e[1],x,y]);nodes.push({it,t:'opc',x,y,er});}
+      else if(nvPos(it)==='inline'){const q=proj(x,y);let a=q.ang;if(a>90)a-=180;if(a<=-90)a+=180;const e=NV_EXT[k]||NV_EXT.other;nodes.push({it,t:'sym',x:q.x,y:q.y,ux:Math.cos(q.ang*Math.PI/180),uy:Math.sin(q.ang*Math.PI/180),ang:NV_LD_FLAT.has(k)?0:a,vert:Math.abs(a)>45,r:Math.max(13,Math.min(30,e.hw||13)),er:k==='vent'?nvNearEnd(q.x,q.y,70):null});}
+      else{const q=proj(x,y);let nx=x,ny=y;if(Math.hypot(x-q.x,y-q.y)<26&&k!=='nozzle'){const vx=-Math.sin(q.ang*Math.PI/180),vy=Math.cos(q.ang*Math.PI/180);const sg=vy>0?-1:1;nx=q.x+vx*sg*32;ny=q.y+vy*sg*32;}nodes.push({it,t:k==='nozzle'?'noz':'att',x:nx,y:ny,ax:q.x,ay:q.y,r:15});}
+    });
+    /* ease apart symbols that land on top of each other */
+    const syms=nodes.filter(n=>n.t==='sym'),atts=nodes.filter(n=>n.t==='att'),bxs=nodes.filter(n=>n.t==='box');
+    for(let itn=0;itn<40;itn++){
+      for(let i=0;i<syms.length;i++)for(let j=i+1;j<syms.length;j++){const a=syms[i],b=syms[j];const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy),m=a.r+b.r+4;if(d<m){const sg=(dx*a.ux+dy*a.uy)>=0?1:-1;const sh2=(m-d)/2;a.x-=a.ux*sg*sh2;a.y-=a.uy*sg*sh2;b.x+=a.ux*sg*sh2;b.y+=a.uy*sg*sh2;}}
+      for(let i=0;i<atts.length;i++){const a=atts[i];
+        for(let j=i+1;j<atts.length;j++){const b=atts[j];let dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);const m=34;if(d<m){if(d<0.01){dx=1;dy=0;d=1;}const sh2=(m-d)/2;a.x-=dx/d*sh2;a.y-=dy/d*sh2;b.x+=dx/d*sh2;b.y+=dy/d*sh2;}}
+        syms.forEach(b=>{let dx=a.x-b.x,dy=a.y-b.y,d=Math.hypot(dx,dy);const m=b.r+19;if(d<m){if(d<0.01){dx=0;dy=-1;d=1;}a.x+=dx/d*(m-d);a.y+=dy/d*(m-d);}});
+        bxs.forEach(b=>{if(Math.abs(a.x-b.x)<b.w/2+16&&Math.abs(a.y-b.y)<b.h/2+16){if(a.y<=b.y)a.y=b.y-b.h/2-18;else a.y=b.y+b.h/2+18;}});
+        a.x=Math.max(18,Math.min(W-18,a.x));a.y=Math.max(18,Math.min(H-18,a.y));}
+    }
+    /* labels: first free spot beside the symbol */
+    const boxes=[];nodes.forEach(n=>{if(n.t==='box')boxes.push([n.x-n.w/2,n.y-n.h/2,n.x+n.w/2,n.y+n.h/2]);else if(n.t==='sym'||n.t==='att')boxes.push([n.x-n.r,n.y-n.r,n.x+n.r,n.y+n.r]);else if(n.t==='opc')boxes.push([n.x-38,n.y-13,n.x+38,n.y+13]);});
+    const place=(n,text,off)=>{const w=text.length*5.6+8;const sx=w/2+off;
+      const c=n.vert?[[sx,3],[-sx,3],[sx,-11],[-sx,-11],[sx,17],[-sx,17],[0,off+11],[0,-off-4]]:[[0,off+11],[0,-off-4],[0,off+24],[0,-off-17],[sx,3],[-sx,3],[0,off+37],[0,-off-30]];
+      let pick=c[0];for(const o of c){const bx=[n.x+o[0]-w/2,n.y+o[1]-9,n.x+o[0]+w/2,n.y+o[1]+3];if(bx[0]<2||bx[2]>W-2||bx[1]<2||bx[3]>H-2)continue;if(!boxes.some(q=>bx[0]<q[2]&&bx[2]>q[0]&&bx[1]<q[3]&&bx[3]>q[1])){pick=o;break;}}
+      boxes.push([n.x+pick[0]-w/2,n.y+pick[1]-9,n.x+pick[0]+w/2,n.y+pick[1]+3]);n.lx=n.x+pick[0];n.ly=n.y+pick[1];n.text=text;};
+    nodes.forEach(n=>{const it=n.it,k=nvKind(it);
+      if(n.t==='sym')place(n,nvTrunc(nvDisp(it)||it.setpoint||k.code,20),n.r+2);
+      else if(n.t==='line')place(n,nvTrunc(nvDisp(it)||'LINE',22),5);
+      else if(n.t==='opc'){const m=String(it.desc||'').replace(/^Off-sheet connector(\s*—\s*)?/,'').trim();if(m)place(n,nvTrunc(m,30),13);}
+      else if(n.t==='att'&&!NV_ABOVE.has(it.kind))place(n,nvTrunc(nvDisp(it)||it.desc||k.code,14),15);});
+    panels.push({key:sh.key,dwg:sh.dwg,y0:yAcc,W,H,R,areas:sh.areas.map(a=>{const p1=T(a[0],a[3]),p2=T(a[2],a[1]);return [p1[0],p1[1],p2[0]-p1[0],p2[1]-p1[1]];}),stubs,nodes});
+    yAcc+=H+40;VW=Math.max(VW,W);
+  });
+  /* ── join the sheets: pair the off-sheet connectors that are the two ends of one line ── */
+  const GL=54,maxW=VW;const G=(P,x,y)=>[x+GL,y+P.y0+26];
+  const ops=[];
+  panels.forEach((P,pi)=>{P.no=(/Sht (\d{3})/.exec(P.key)||[])[1]||'';P.eq=new Set();P.mk=P.R.map(()=>[null,null]);P.arrows=[];
+    P.nodes.forEach(n=>{if((n.t==='box'||n.t==='sym')&&n.it.tag)nvKeys(n.it.tag).forEach(z=>P.eq.add(z));});
+    P.nodes.forEach(n=>{if(n.t!=='opc')return;const m=String(n.it.tag||'').match(/-(\d{3})-(\d{2})(?:-\w+)?$/);let lt='',ld=260;P.nodes.forEach(q=>{if(q.t==='line'){const d=Math.hypot(q.x-n.x,q.y-n.y);if(d<ld){ld=d;lt=nvNorm(q.it.tag);}}});
+      ops.push({n,P,pi,target:m?m[1]:'',refs:String(n.it.ref||'').split(',').map(z=>nvNorm(z)).filter(Boolean),lt,dir:n.it.dir||''});});});
+  const cand=[];
+  for(let i=0;i<ops.length;i++)for(let j=i+1;j<ops.length;j++){const a=ops[i],b=ops[j];if(a.pi===b.pi)continue;let sc2=0;
+    if(a.target&&a.target===b.P.no)sc2+=2;if(b.target&&b.target===a.P.no)sc2+=2;if(a.refs.some(z=>b.P.eq.has(z)))sc2+=2;if(b.refs.some(z=>a.P.eq.has(z)))sc2+=2;if(a.lt&&a.lt===b.lt)sc2+=2;if(a.dir&&a.dir===b.dir)sc2-=4;
+    if(sc2>=2)cand.push({a,b,s:sc2});}
+  cand.sort((x,y)=>y.s-x.s);
+  const links=[];const opp=d=>d==='in'?'out':d==='out'?'in':'';
+  cand.forEach(c=>{if(c.a.mate||c.b.mate)return;c.a.mate=c.b;c.b.mate=c.a;if(!c.a.dir)c.a.dir=opp(c.b.dir);if(!c.b.dir)c.b.dir=opp(c.a.dir);
+    links.push({A:G(c.a.P,c.a.n.x,c.a.n.y),B:G(c.b.P,c.b.n.x,c.b.n.y),ax:c.a.n.x,bx:c.b.n.x,flow:c.a.dir==='out'?1:c.a.dir==='in'?-1:0});});
+  /* a connector whose other end has no connector on the node's mark-up: join it to the one open line end on that sheet */
+  ops.forEach(o=>{if(o.mate||!o.target)return;const Tp=panels.find((P,pi)=>pi!==o.pi&&P.no===o.target);if(!Tp)return;const free=[];
+    Tp.R.forEach((r,ri)=>[0,1].forEach(ei=>{const q=ei?r[r.length-1]:r[0];if(Tp.mk[ri][ei]==='used')return;
+      if(Tp.nodes.some(n=>(n.t==='opc'&&Math.hypot(n.x-q[0],n.y-q[1])<95)||(n.t==='box'&&Math.abs(q[0]-n.x)<n.w/2+115&&Math.abs(q[1]-n.y)<n.h/2+115)||(n.it.kind==='vent'&&Math.hypot(n.x-q[0],n.y-q[1])<70)))return;
+      if(Tp.R.some((ot,oi)=>oi!==ri&&ot.some((_,i)=>i<ot.length-1&&nvSegDist(q[0],q[1],ot[i],ot[i+1]).d<14)))return;
+      free.push({ri,ei,q});}));
+    if(free.length!==1)return;const f=free[0];o.mate=f;Tp.mk[f.ri][f.ei]=o.dir==='out'?'src':o.dir==='in'?'snk':'used';
+    links.push({A:G(o.P,o.n.x,o.n.y),B:G(Tp,f.q[0],f.q[1]),ax:o.n.x,bx:f.q[0],flow:o.dir==='out'?1:o.dir==='in'?-1:0});});
+  ops.forEach(o=>{o.n.mated=!!o.mate;if(o.n.er&&o.dir)o.P.mk[o.n.er[0]][o.n.er[1]]=o.dir==='in'?'src':'snk';});
+  let nl=0,nr=0;
+  links.forEach(l=>{const left=(l.ax+l.bx)<=(2*maxW-l.ax-l.bx);const gx=left?GL-16-(nl++)*9:GL+maxW+16+(nr++)*9;l.pts=[l.A,[gx,l.A[1]],[gx,l.B[1]],l.B];
+    if(l.flow){const my=(l.A[1]+l.B[1])/2;l.arrow={x:gx,y:my,ang:(l.B[1]>l.A[1]?90:-90)*(l.flow>0?1:-1)};}});
+  /* ── flow arrows: only where the P&ID states the direction (FROM / TO at a connector, or a vent) ── */
+  panels.forEach(P=>{
+    P.nodes.forEach(n=>{if(n.it.kind==='vent'&&n.er)P.mk[n.er[0]][n.er[1]]='snk';});
+    const dir=P.mk.map(m=>{const f=(m[0]==='src'||m[1]==='snk'),b=(m[0]==='snk'||m[1]==='src');return f&&!b?1:b&&!f?-1:0;});
+    const E=(ri,ei)=>ei?P.R[ri][P.R[ri].length-1]:P.R[ri][0];
+    for(let pass=0;pass<6;pass++)P.R.forEach((r,ri)=>{if(dir[ri])return;[0,1].forEach(ei=>{if(dir[ri])return;const q=E(ri,ei);const hit=[];
+      P.R.forEach((ot,oi)=>{if(oi===ri)return;[0,1].forEach(oj=>{const z=E(oi,oj);if(Math.hypot(z[0]-q[0],z[1]-q[1])<14)hit.push([oi,oj]);});});
+      if(hit.length!==1||!dir[hit[0][0]])return;const oi=hit[0][0],oj=hit[0][1];const outOfJoint=(oj===0&&dir[oi]===1)||(oj===1&&dir[oi]===-1);
+      dir[ri]=outOfJoint?(ei===1?1:-1):(ei===0?1:-1);});});
+    P.R.forEach((r,ri)=>{if(!dir[ri])return;const segs=[];for(let i=0;i<r.length-1;i++)segs.push({a:r[i],b:r[i+1],L:Math.hypot(r[i+1][0]-r[i][0],r[i+1][1]-r[i][1])});
+      let use=segs.filter(sg=>sg.L>=90);if(!use.length&&segs.length)use=[segs.reduce((a,b)=>b.L>a.L?b:a)];
+      use.forEach(sg=>{let pick=null;for(const f of [0.5,0.32,0.68,0.2,0.8]){const x=sg.a[0]+f*(sg.b[0]-sg.a[0]),y=sg.a[1]+f*(sg.b[1]-sg.a[1]);if(!P.nodes.some(n=>n.t!=='line'&&n.t!=='box'&&Math.hypot(n.x-x,n.y-y)<26)){pick=[x,y];break;}}
+        if(!pick)return;let ang=Math.atan2(sg.b[1]-sg.a[1],sg.b[0]-sg.a[0])*180/Math.PI;if(dir[ri]<0)ang+=180;P.arrows.push({x:pick[0],y:pick[1],ang});});});
+  });
+  return {panels,links,GL,VW:maxW+2*GL,VH:Math.max(60,yAcc),unplaced:items.filter(i=>!placed.has(i.id))};
+};
+const NodeLineDiagram=({items,geom,selId,onSelect,citedIds,uncreditedIds})=>{
+  const BG='#0e1b2e',PIPE='#64748b';
+  const lay=useMemo(()=>nvLineLayout(items,geom),[items,geom]);
+  const click=it=>e=>{e.stopPropagation();onSelect(it.id===selId?null:it.id);};
+  const bang=(n,dx,dy)=>uncreditedIds.has(n.it.id)&&<g><circle cx={n.x+dx} cy={n.y+dy} r={7} fill="#7f1d1d" stroke="#ef4444" strokeWidth={1}/><text x={n.x+dx} y={n.y+dy+3} textAnchor="middle" fontSize={9} fontWeight={800} fill="#fca5a5">!</text></g>;
+  return(
+    <div>
+      <svg viewBox={`0 0 ${lay.VW} ${lay.VH}`} style={{width:'100%',maxWidth:Math.round(lay.VW*1.6),height:'auto',display:'block',userSelect:'none'}} xmlns="http://www.w3.org/2000/svg" onClick={()=>onSelect(null)}>
+        {lay.links.map((l,i)=>(
+          <g key={'lk'+i}>
+            <polyline points={l.pts.map(q=>q[0].toFixed(1)+','+q[1].toFixed(1)).join(' ')} fill="none" stroke={PIPE} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round"/>
+            {l.arrow&&<polygon points="-7,-5.5 7,0 -7,5.5" fill="#e2e8f0" transform={`translate(${l.arrow.x.toFixed(1)},${l.arrow.y.toFixed(1)}) rotate(${l.arrow.ang})`}/>}
+          </g>
+        ))}
+        {lay.panels.map(P=>(
+          <g key={P.key} transform={`translate(${lay.GL},${P.y0+26})`}>
+            <text x={0} y={-10} fontSize={11} fontWeight={700} fill="#fbbf24" fontFamily="system-ui,sans-serif">{P.key}<tspan fill="#64748b" fontWeight={500}>{P.dwg?'   '+P.dwg:''}</tspan></text>
+            <rect x={0} y={0} width={P.W} height={P.H} rx={6} fill="none" stroke="#1e3a5f" strokeWidth={1} strokeDasharray="2,5"/>
+            {P.areas.map((a,i)=><rect key={'a'+i} x={a[0]} y={a[1]} width={a[2]} height={a[3]} fill="none" stroke={PIPE} strokeWidth={1.5} strokeDasharray="7,5"/>)}
+            {P.R.map((r,i)=><polyline key={'r'+i} points={r.map(q=>q[0].toFixed(1)+','+q[1].toFixed(1)).join(' ')} fill="none" stroke={PIPE} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round"/>)}
+            {P.stubs.map((q,i)=><line key={'s'+i} x1={q[0]} y1={q[1]} x2={q[2]} y2={q[3]} stroke={PIPE} strokeWidth={3} strokeLinecap="round"/>)}
+            {P.arrows.map((a,i)=><polygon key={'ar'+i} points="-7,-5.5 7,0 -7,5.5" fill="#e2e8f0" transform={`translate(${a.x.toFixed(1)},${a.y.toFixed(1)}) rotate(${a.ang.toFixed(1)})`}/>)}
+            {P.nodes.filter(n=>n.t==='att').map(n=>{const k=nvKind(n.it);const solid=n.it.kind==='psv'||n.it.kind==='drain'||NV_VALVES.has(n.it.kind);return <line key={'l'+n.it.id} x1={n.x} y1={n.y} x2={n.ax} y2={n.ay} stroke={solid?PIPE:k.color} strokeWidth={solid?2:1.1} strokeDasharray={solid?undefined:'3,3'} opacity={0.85}/>;})}
+            {P.nodes.map(n=>{const it=n.it,k=nvKind(it),col=k.color,sel=it.id===selId,cited=citedIds.has(it.id);
+              if(n.t==='box'){const full=String(it.tag||'');const txt=full.length*7.2<n.w-24?full:nvDisp(it);
+                return <g key={it.id} onClick={click(it)} style={{cursor:'pointer'}}><title>{nvTip(it)}</title>
+                  {cited&&<rect x={n.x-n.w/2-6} y={n.y-n.h/2-6} width={n.w+12} height={n.h+12} rx={Math.min(n.w,n.h)/2+6} fill="#f59e0b" fillOpacity={0.16} stroke="#f59e0b" strokeWidth={1.5}/>}
+                  {sel&&<rect x={n.x-n.w/2-5} y={n.y-n.h/2-5} width={n.w+10} height={n.h+10} rx={Math.min(n.w,n.h)/2+5} fill="none" stroke="#fff" strokeWidth={1.5} strokeDasharray="4,3"/>}
+                  <rect x={n.x-n.w/2} y={n.y-n.h/2} width={n.w} height={n.h} rx={Math.min(n.w,n.h)/2} fill={BG} stroke={col} strokeWidth={sel?3:2}/>
+                  <text x={n.x} y={n.y+4} textAnchor="middle" fontSize={12} fontWeight={700} fill={col} fontFamily="IBM Plex Mono,monospace">{txt||k.code}</text>
+                  {it.desc&&<text x={n.x} y={n.y+17} textAnchor="middle" fontSize={8} fill="#94a3b8" fontFamily="system-ui,sans-serif">{nvTrunc(it.desc,Math.floor(n.w/5))}</text>}
+                  {bang(n,n.w/2-4,-n.h/2)}</g>;}
+              if(n.t==='line')return <g key={it.id} onClick={click(it)} style={{cursor:'pointer'}}><title>{nvTip(it)}</title>
+                <text x={n.lx} y={n.ly} textAnchor="middle" fontSize={9} fontWeight={sel||cited?800:600} fill={cited?'#fbbf24':sel?'#fff':'#cbd5e1'} fontFamily="IBM Plex Mono,monospace" stroke={BG} strokeWidth={4} paintOrder="stroke" strokeLinejoin="round">{n.text}</text></g>;
+              if(n.t==='opc'){const m=String(it.tag||'').match(/-(\d{3})-(\d{2})(?:-\w+)?$/);
+                if(n.mated)return <g key={it.id} onClick={click(it)} style={{cursor:'pointer'}}><title>{nvTip(it)}</title>
+                  <NvHalo x={n.x} y={n.y} r={12} sel={sel} cited={cited}/>
+                  <circle cx={n.x} cy={n.y} r={5} fill={BG} stroke={col} strokeWidth={sel?2.5:2}/>
+                  {n.text&&<NvLabel x={n.lx} y={n.ly} size={8.5} fill="#fdba74" weight={600}>{n.text}</NvLabel>}</g>;
+                return <g key={it.id} onClick={click(it)} style={{cursor:'pointer'}}><title>{nvTip(it)}</title>
+                  <NvHalo x={n.x} y={n.y} r={36} sel={sel} cited={cited}/>
+                  <path d={`M${n.x-36},${n.y-11} L${n.x+24},${n.y-11} L${n.x+36},${n.y} L${n.x+24},${n.y+11} L${n.x-36},${n.y+11} Z`} fill={BG} stroke={col} strokeWidth={sel?2.5:1.8} strokeLinejoin="round"/>
+                  <text x={n.x-4} y={n.y+3} textAnchor="middle" fontSize={9} fontWeight={700} fill={col} fontFamily="IBM Plex Mono,monospace">{m?'Sht '+m[1]:'Off sheet'}</text>
+                  {n.text&&<NvLabel x={n.lx} y={n.ly} size={8.5} fill="#fdba74" weight={600}>{n.text}</NvLabel>}</g>;}
+              if(n.t==='noz')return <g key={it.id} onClick={click(it)} style={{cursor:'pointer'}}><title>{nvTip(it)}</title><text x={n.x} y={n.y+3} textAnchor="middle" fontSize={8} fontWeight={700} fill={sel?'#fff':'#93c5fd'} fontFamily="IBM Plex Mono,monospace" stroke={BG} strokeWidth={3} paintOrder="stroke">{nvTrunc(it.tag||'N',6)}</text></g>;
+              if(n.t==='sym')return <g key={it.id} onClick={click(it)} style={{cursor:'pointer'}}><title>{nvTip(it)}</title>
+                <NvHalo x={n.x} y={n.y} r={n.r+8} sel={sel} cited={cited}/>
+                <g transform={`translate(${n.x.toFixed(1)},${n.y.toFixed(1)}) rotate(${n.ang.toFixed(1)})`}><NvInlineSymbol kind={it.kind} cx={0} cy={0} w={70} col={col} sel={sel}/></g>
+                <NvLabel x={n.lx} y={n.ly} size={9} fill={col} weight={700} mono>{n.text}</NvLabel>
+                {bang(n,n.r+2,-n.r-2)}</g>;
+              const sp=nvSplit(it);const x=n.x,y=n.y;
+              return <g key={it.id} onClick={click(it)} style={{cursor:'pointer'}}><title>{nvTip(it)}</title>
+                <NvHalo x={x} y={y} r={21} sel={sel} cited={cited}/>
+                {it.kind==='psv'?<g>
+                    <path d={`M${x-8},${y+12} L${x+8},${y+12} L${x},${y-2} Z`} fill={BG} stroke={col} strokeWidth={sel?2.5:1.8} strokeLinejoin="round"/>
+                    <path d={`M${x+14},${y-10} L${x+14},${y+6} L${x},${y-2} Z`} fill={BG} stroke={col} strokeWidth={sel?2.5:1.8} strokeLinejoin="round"/>
+                    <NvLabel x={x} y={y-16} size={9} fill={col} weight={700} mono>{nvTrunc(nvDisp(it)||'PSV',11)}</NvLabel></g>
+                :it.kind==='tp'?<g><polygon points={`${x-17},${y} ${x-9},${y-13} ${x+9},${y-13} ${x+17},${y} ${x+9},${y+13} ${x-9},${y+13}`} fill={BG} stroke={col} strokeWidth={sel?2.5:1.6} strokeLinejoin="round"/>
+                    <text x={x} y={y-1} textAnchor="middle" fontSize={8} fontWeight={700} fill={col} fontFamily="system-ui,sans-serif">{sp.a}</text><text x={x} y={y+8} textAnchor="middle" fontSize={7.5} fill="#e2e8f0" fontFamily="IBM Plex Mono,monospace">{sp.b}</text></g>
+                :NV_ABOVE.has(it.kind)?<g><circle cx={x} cy={y} r={15} fill={BG} stroke={col} strokeWidth={sel?2.5:1.6}/>
+                    <text x={x} y={y-1} textAnchor="middle" fontSize={8.5} fontWeight={700} fill={col} fontFamily="system-ui,sans-serif">{sp.a}</text><text x={x} y={y+8} textAnchor="middle" fontSize={7.5} fill="#e2e8f0" fontFamily="IBM Plex Mono,monospace">{sp.b}</text></g>
+                :NV_VALVES.has(it.kind)?<g><path d={`M${x-9},${y-11} L${x+9},${y+11} L${x-9},${y+11} L${x+9},${y-11} Z`} fill={BG} stroke={col} strokeWidth={sel?2.5:1.8} strokeLinejoin="round"/><NvLabel x={n.lx} y={n.ly} size={9} fill={col} weight={700} mono>{n.text}</NvLabel></g>
+                :<g><rect x={x-17} y={y-10} width={34} height={20} rx={4} fill={BG} stroke={col} strokeWidth={sel?2.5:1.6}/><text x={x} y={y+3} textAnchor="middle" fontSize={8} fontWeight={700} fill={col} fontFamily="system-ui,sans-serif">{k.code}</text><NvLabel x={n.lx} y={n.ly} size={8.5} fill={col} weight={600}>{n.text}</NvLabel></g>}
+                {bang(n,15,-15)}</g>;
+            })}
+          </g>
+        ))}
+      </svg>
+      {lay.unplaced.length>0&&(
+        <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center',padding:'8px 4px 2px',fontSize:10,color:'var(--text3)'}}>Listed but not placed on the diagram (added by hand or by AI):
+          {lay.unplaced.map(it=><button key={it.id} onClick={()=>onSelect(it.id===selId?null:it.id)} style={{fontSize:10,padding:'2px 8px',borderRadius:8,cursor:'pointer',fontFamily:'var(--mono)',background:it.id===selId?'var(--bg-hover)':'transparent',color:nvKind(it).color,border:'1px solid '+(citedIds.has(it.id)?'#f59e0b':'var(--border)')}}>{nvDisp(it)||it.setpoint||nvKind(it).label}</button>)}
+        </div>
+      )}
+    </div>
+  );
+};
+
 /* ── Panel: schematic + item editor + AI extraction + tag cross-links ── */
-const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,activeDevId,onOpenDeviation,open:openProp,onToggle,defaultOpen})=>{
+const NodeVisualPanel=({node,setItems,setGeom,deviations,bowties,study,apiKey,aiModel,activeDevId,onOpenDeviation,open:openProp,onToggle,defaultOpen})=>{
   const [openInt,setOpenInt]=useState(!!defaultOpen);
   const open=openProp===undefined?openInt:openProp;
   const toggle=()=>{if(onToggle)onToggle();else setOpenInt(v=>!v);};
@@ -873,9 +1363,49 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
   const [selId,setSelId]=useState(null);
   const [busy,setBusy]=useState(false);
   const [msg,setMsg]=useState('');
+  const [pidOpen,setPidOpen]=useState(false);
+  const [pidBusy,setPidBusy]=useState(false);
+  const [pid,setPid]=useState(null);
+  const [pidReplace,setPidReplace]=useState(false);
+  const [view,setView]=useState('line');
+  const pidFileRef=useRef(null);
   const items=nvItems(node);
   const upd=fn=>setItems(fn);
-  const addItem=(seed)=>upd(arr=>[...arr,{id:uid(),tag:'',kind:'line',position:'',on:'',desc:'',setpoint:'',...(seed||{})}]);
+  const addItem=(seed)=>upd(arr=>[...arr,{id:uid(),tag:'',kind:'line',position:'',on:'',desc:'',setpoint:'',sheet:'',from:'',to:'',...(seed||{})}]);
+  /* ── marked-up P&ID: read the mark-up, list what lies on this node's lines, let the team tick what belongs ── */
+  const pidPick=(parsed,key)=>{const cands=nvPidCandidates(parsed,key);const sel={};cands.forEach(c=>{if(c.tick)sel[c.id]=true;});return {key,cands,sel};};
+  const pidLoad=async(name,data)=>{
+    setPidBusy(true);setMsg('');
+    try{
+      const parsed=await nvReadPid(data);
+      if(!parsed.groups.length){setPid(null);setMsg('No node mark-up found in "'+name+'" ('+parsed.numPages+' page'+(parsed.numPages!==1?'s':'')+'). The node boundary must be drawn as PDF mark-up — coloured lines or shapes added in a PDF editor — and not flattened into the drawing.');}
+      else{
+        const num=(String(node.name||'').match(/node\s*[-#:]?\s*(\w+)/i)||[])[1];
+        let g=num?parsed.groups.find(x=>new RegExp('node\\s*[-#:]?\\s*'+num+'(?![A-Za-z0-9])','i').test(x.label)):null;
+        const guessed=!g;if(!g)g=parsed.groups[0];
+        setPid({name,parsed,guessed,...pidPick(parsed,g.key)});
+      }
+    }catch(e){setPid(null);setMsg('Could not read the PDF: '+((e&&e.message)||e));}
+    setPidBusy(false);
+  };
+  const pidFile=e=>{const f=e.target.files&&e.target.files[0];e.target.value='';if(!f)return;const rd=new FileReader();rd.onload=ev=>pidLoad(f.name,new Uint8Array(ev.target.result));rd.onerror=()=>setMsg('Could not open that file.');rd.readAsArrayBuffer(f);};
+  const pidDoc=d=>{try{const bin=atob(String(d.data).split(',')[1]||'');const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);pidLoad(d.name,u);}catch(e){setMsg('Could not open that document.');}};
+  const pidAdd=()=>{
+    if(!pid)return;
+    const built=nvPidBuildItems(pid.parsed,pid.key,pid.cands.filter(c=>pid.sel[c.id]));
+    const have=new Set();if(!pidReplace)items.forEach(it=>{if(it.kind==='opc')return;nvKeys(it.tag).forEach(k=>have.add(it.kind==='line'?k+'|'+(it.sheet||''):k));});
+    let skipped=0;
+    const add=built.filter(it=>{if(it.kind==='opc')return true;const ks=nvKeys(it.tag).map(k=>it.kind==='line'?k+'|'+(it.sheet||''):k);if(!ks.length)return true;if(ks.some(k=>have.has(k))){skipped++;return false;}ks.forEach(k=>have.add(k));return true;});
+    const g=pid.parsed.groups.find(x=>x.key===pid.key);
+    if(!add.length){setMsg('Nothing to add — every ticked item is already in this node\'s list.');return;}
+    if(setGeom){const ng=nvPidGeom(pid.parsed,pid.key,pid.name);const rp=pidReplace;if(ng)setGeom(old=>rp||!old||!old.sheets?ng:{...ng,sheets:[...old.sheets.filter(o=>!ng.sheets.some(q=>q.key===o.key)),...ng.sheets]});}
+    setView('line');
+    upd(arr=>pidReplace?add:[...arr,...add]);
+    setMsg((pidReplace?'Replaced the item list with ':'Added ')+add.length+' item'+(add.length!==1?'s':'')+' from "'+pid.name+'" ('+(g?g.label:'mark-up')+')'+(skipped?', '+skipped+' skipped as already listed':'')+'. Valve types, flow direction and connections are a first pass — check each against the P&ID in ✎ Edit Items.');
+    setPid(null);setPidOpen(false);setSelId(null);
+  };
+  const pidDocs=(study&&Array.isArray(study.documents)?study.documents:[]).filter(d=>d&&d.data&&(/pdf/i.test(d.type||'')||/\.pdf$/i.test(d.name||'')));
+  const hasGeom=!!(node.pidGeom&&node.pidGeom.sheets&&node.pidGeom.sheets.length&&items.some(i=>i.pg));
   const updItem=(id,p)=>upd(arr=>arr.map(it=>it.id===id?{...it,...p}:it));
   const delItem=id=>{upd(arr=>arr.filter(it=>it.id!==id));if(selId===id)setSelId(null);};
   const move=(id,dir)=>upd(arr=>{const i=arr.findIndex(it=>it.id===id),j=i+dir;if(i<0||j<0||j>=arr.length)return arr;const n=[...arr];[n[i],n[j]]=[n[j],n[i]];return n;});
@@ -887,21 +1417,21 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
   const uncreditedIds=new Set(uncredited.map(i=>i.id));
   /* gap check B: tags cited as safeguards/barriers in this node that are not in the item list */
   const missingTags=useMemo(()=>{
-    const have=new Set(items.map(it=>nvNorm(it.tag)).filter(Boolean));const seen=new Set();const out=[];
+    const have=new Set();items.forEach(it=>nvKeys(it.tag).forEach(k=>have.add(k)));const seen=new Set();const out=[];
     (deviations||[]).filter(d=>d.nodeId===node.id).forEach(dev=>{let nd;try{nd=normalizeDev(dev);}catch(e){return;}
       (nd.causes||[]).forEach(c=>(c.consequences||[]).forEach(cn=>{
         [...(cn.safeguards||[]).map(s=>typeof s==='string'?s:(s&&s.text)||''),...(cn.mitigationBarriers||[]).map(m=>(m&&m.text)||'')]
-          .forEach(t=>nvScanTags(t).forEach(tag=>{const k=nvNorm(tag);if(!have.has(k)&&!seen.has(k)){seen.add(k);out.push(tag);}}));
+          .forEach(t=>nvScanTags(t).forEach(tag=>{const k=nvNorm(tag);if(!nvKeys(tag).some(x=>have.has(x))&&!seen.has(k)){seen.add(k);out.push(tag);}}));
       }));
     });
     return out;
   },[node.items,node.id,deviations]);
   /* local scan (no AI): pull tag-like tokens from the node text */
   const scanText=()=>{
-    const have=new Set(items.map(it=>nvNorm(it.tag)).filter(Boolean));const found=[];
-    nvScanTags([node.name,node.description,node.designIntent,node.conditions].join('\n')).forEach(tag=>{const k=nvNorm(tag);if(!have.has(k)){have.add(k);found.push(tag);}});
-    if(found.length===0){setMsg('No new tags found in the node name, boundary description, design intent or conditions. Tags must be written like V-101 or PSV 101.');return;}
-    upd(arr=>[...arr,...found.map(tag=>({id:uid(),tag,kind:nvGuessKind(tag),position:'',on:'',desc:'',setpoint:''}))]);
+    const have=new Set();items.forEach(it=>nvKeys(it.tag).forEach(k=>have.add(k)));const found=[];
+    nvScanTags([node.name,node.description,node.designIntent,node.conditions].join('\n')).forEach(tag=>{const ks=nvKeys(tag);if(ks.length&&!ks.some(k=>have.has(k))){ks.forEach(k=>have.add(k));found.push(tag);}});
+    if(found.length===0){setMsg('No new tags found in the node name, boundary description, design intent or conditions. Tags must be written like V-101, PSV 101, L028-21-V-312 or 2"-PR-B013-8088-H.');return;}
+    upd(arr=>[...arr,...found.map(tag=>({id:uid(),tag,kind:nvGuessKind(tag),position:'',on:'',desc:'',setpoint:'',sheet:'',from:'',to:''}))]);
     setMsg('Added '+found.length+' tag'+(found.length!==1?'s':'')+' from the node text with a guessed type — check each type and its position.');setEdit(true);
   };
   const aiExtract=async()=>{
@@ -910,7 +1440,7 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
     try{
       const sgs=[];(deviations||[]).filter(d=>d.nodeId===node.id).forEach(dev=>{try{normalizeDev(dev).causes.forEach(c=>c.consequences.forEach(cn=>(cn.safeguards||[]).forEach(s=>{const t=typeof s==='string'?s:(s&&s.text)||'';if(t)sgs.push(t);})));}catch(e){}});
       const sys='You are a process engineer preparing the equipment and instrument list for one HAZOP node. Use ONLY items stated or clearly implied in the text. Never invent tag numbers. Return only valid compact JSON.';
-      const usr='NODE: '+(node.name||'')+' | Type: '+(node.type||'')+' | Fluid: '+(node.fluid||'')+' | Conditions: '+(node.conditions||'')+
+      const usr='NODE: '+(node.name||'')+' | Fluid: '+(node.fluid||'')+' | Conditions: '+(node.conditions||'')+
         '\nBoundary / description: '+(node.description||'')+'\nDesign intent: '+(node.designIntent||'')+
         (study&&study.processDescription?'\n\nPROCESS DESCRIPTION (whole unit):\n'+study.processDescription.substring(0,1200):'')+
         (study&&study.processControls?'\n\nPROCESS CONTROLS (whole unit):\n'+study.processControls.substring(0,700):'')+
@@ -918,14 +1448,14 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
         (sgs.length?'\n\nSAFEGUARDS RECORDED FOR THIS NODE:\n'+[...new Set(sgs)].slice(0,30).join('\n'):'')+
         (items.length?'\n\nALREADY LISTED (do not repeat): '+items.map(i=>i.tag).filter(Boolean).join(', '):'')+
         '\n\nList the piping, vessels, equipment, valves and instruments that belong to THIS node only (ignore items of other nodes).'+
-        '\nkind must be one of: line, vessel, tank, pump, compressor, exchanger, reactor, other, mv (manual valve), edv (emergency / shutdown / blowdown valve), cv (control valve), nrv (check valve), psv (relief valve or rupture disc), pg (pressure gauge), pt (pressure transmitter or switch), tt (temperature), lt (level), ft (flow), inst (other instrument).'+
+        '\nkind must be one of: line (use the full line number as tag), hose, reducer, opc (off-sheet connector, drawing number as tag), vent, drain, nozzle, tp (tie-in point), vessel, tank, pump, compressor, exchanger, reactor, heater, package (skid unit), strainer, other, mv (manual valve), edv (emergency / shutdown / blowdown valve), cv (control valve), nrv (check valve), psv (relief valve or rupture disc), pg (pressure gauge), pt (pressure transmitter or switch), tt (temperature), lt (level), ft (flow), inst (other instrument).'+
         '\nposition "inline" = in the main flow path; list inline items in flow order, upstream to downstream. position "attached" = mounted on another item or on a branch (instruments, PSVs, drains, vents); put the parent item tag in "on".'+
         '\nIf an item has no tag in the text, leave tag empty and describe it in desc. Put set points, sizes or fail action in setpoint when stated.'+
         '\nJSON: {"items":[{"tag":"V-101","kind":"vessel","position":"inline","on":"","desc":"Three-phase separator","setpoint":""},{"tag":"PSV-101","kind":"psv","position":"attached","on":"V-101","desc":"Relief to flare","setpoint":"12 barg"}]}';
       const raw=await window.callAnthropicAPI(apiKey,aiModel||'claude-sonnet-4-6',sys,usr);
       const parsed=repairJSON(raw);
-      const have=new Set(items.map(it=>nvNorm(it.tag)).filter(Boolean));
-      const add=(parsed.items||[]).filter(x=>x&&(x.tag||x.desc)).filter(x=>{const k=nvNorm(x.tag);if(!k)return true;if(have.has(k))return false;have.add(k);return true;})
+      const have=new Set();items.forEach(it=>nvKeys(it.tag).forEach(k=>have.add(k)));
+      const add=(parsed.items||[]).filter(x=>x&&(x.tag||x.desc)).filter(x=>{const ks=nvKeys(x.tag);if(!ks.length)return true;if(ks.some(k=>have.has(k)))return false;ks.forEach(k=>have.add(k));return true;})
         .map(x=>({id:uid(),tag:String(x.tag||'').trim(),kind:NV_KINDS[x.kind]?x.kind:nvGuessKind(x.tag),position:x.position==='inline'||x.position==='attached'?x.position:'',on:String(x.on||'').trim(),desc:String(x.desc||'').trim(),setpoint:String(x.setpoint||'').trim()}));
       if(add.length===0)throw new Error('No new items returned — add more equipment detail to the node boundary description, or enter items manually.');
       upd(arr=>[...arr,...add]);
@@ -936,6 +1466,8 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
   const sel=items.find(i=>i.id===selId)||null;
   const selRefs=sel?(refsById[sel.id]||[]):[];
   const inlineTags=items.filter(i=>nvPos(i)==='inline'&&i.tag).map(i=>i.tag);
+  const inlineOpts=items.map((i,n)=>({i,n})).filter(o=>nvPos(o.i)==='inline').map(o=>({id:o.i.id,label:'#'+(o.n+1)+' '+nvTrunc(nvDisp(o.i)||o.i.setpoint||nvKind(o.i).label,22)}));
+  const PID_CONF={on:['on the marked line','#4ade80'],near:['beside the marked line','#93c5fd'],check:['further away — check','#94a3b8'],other:['nearer another node','#fbbf24']};
   const counts=NV_GROUPS.map(g=>[g,items.filter(i=>nvKind(i).grp===g).length]).filter(([,n])=>n>0);
   const hdrBtn={fontSize:10,padding:'3px 9px',borderRadius:4,cursor:'pointer',fontWeight:600,background:'transparent',flexShrink:0};
   const cell={fontSize:11,padding:'3px 6px'};
@@ -948,6 +1480,7 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
         {(uncredited.length+missingTags.length)>0&&<span style={{fontSize:9,fontWeight:700,padding:'1px 7px',borderRadius:8,background:'#7f1d1d',color:'#fca5a5'}}>⚠ {uncredited.length+missingTags.length} to check</span>}
         <div style={{flex:1}}/>
         {open&&<>
+          <button style={{...hdrBtn,color:pidOpen?'#000':'#fbbf24',background:pidOpen?'#fbbf24':'transparent',border:'1px solid #f59e0b'}} onClick={e=>{e.stopPropagation();setPidOpen(v=>!v);}}>📄 Read Marked-Up P&amp;ID</button>
           <button style={{...hdrBtn,color:'#a78bfa',border:'1px solid #a78bfa55',opacity:busy?0.6:1}} disabled={busy} onClick={e=>{e.stopPropagation();aiExtract();}}>{busy?'⟳ Extracting…':'✦ AI Extract Items'}</button>
           <button style={{...hdrBtn,color:'#67e8f9',border:'1px solid #0e7490'}} onClick={e=>{e.stopPropagation();scanText();}}>⌕ Scan Node Text</button>
           <button style={{...hdrBtn,color:edit?'#000':'var(--accent)',background:edit?'var(--accent)':'transparent',border:'1px solid var(--accent)'}} onClick={e=>{e.stopPropagation();setEdit(v=>!v);}}>{edit?'✓ Done Editing':'✎ Edit Items'}</button>
@@ -960,15 +1493,92 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
             Simplified schematic generated from this node's item list — <strong style={{color:'var(--text2)'}}>not a controlled drawing</strong>. Verify against the P&amp;ID{study&&study.pidRevision?<> (<span style={{color:'var(--accent2)'}}>{study.pidRevision}</span>)</>:<> — <span style={{color:'#fca5a5'}}>P&amp;ID revision basis not recorded in Study Setup</span></>}. Click any item to see where the worksheet cites it.
           </div>
           {msg&&<div style={{fontSize:11,color:'#93c5fd',background:'#0a1428',padding:'6px 10px',borderRadius:4,lineHeight:1.5}}>{msg}</div>}
+          {pidOpen&&(
+            <div style={{borderRadius:6,border:'1px solid #f59e0b66',background:'var(--bg-card)',padding:'10px 12px',display:'flex',flexDirection:'column',gap:8}}>
+              <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                <strong style={{fontSize:12,color:'#fbbf24'}}>📄 Read marked-up P&amp;ID</strong>
+                <span style={{fontSize:10,color:'var(--text3)',flex:1,minWidth:240,lineHeight:1.5}}>Reads the node mark-up lines in the PDF (one colour per node, with a “Node N” note beside a sample of the colour) and lists the lines, valves, instruments, tie-ins and equipment lying on them. Nothing is added until you tick and confirm.</span>
+                <button className="btn btn-primary btn-sm" disabled={pidBusy} onClick={()=>pidFileRef.current&&pidFileRef.current.click()}>{pidBusy?'⟳ Reading…':'Choose PDF…'}</button>
+                <input ref={pidFileRef} type="file" accept=".pdf,application/pdf" style={{display:'none'}} onChange={pidFile}/>
+                <button onClick={()=>{setPidOpen(false);setPid(null);}} style={{fontSize:10,color:'var(--text3)',background:'none',border:'none',cursor:'pointer'}}>✕ close</button>
+              </div>
+              {pidDocs.length>0&&!pid&&(
+                <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center',fontSize:10,color:'var(--text3)'}}>Uploaded in Study Setup:
+                  {pidDocs.map(d=><button key={d.id} disabled={pidBusy} onClick={()=>pidDoc(d)} style={{fontSize:10,padding:'2px 8px',borderRadius:8,cursor:'pointer',background:'var(--bg-card2)',color:'var(--text2)',border:'1px solid var(--border)'}}>{d.name}</button>)}
+                </div>
+              )}
+              {pid&&(()=>{
+                const g=pid.parsed.groups.find(x=>x.key===pid.key);const nSel=pid.cands.filter(c=>pid.sel[c.id]).length;
+                const setSel=fn=>setPid(p=>({...p,sel:fn(p.sel,p.cands)}));
+                const sheets=[...new Set(pid.cands.map(c=>c.sheet))];
+                return(
+                  <>
+                    <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>
+                      <span style={{fontSize:10,color:'var(--text3)'}}>{pid.name} — mark-up for this node:</span>
+                      {pid.parsed.groups.map(x=>(
+                        <button key={x.key} onClick={()=>setPid(p=>({...p,guessed:false,...pidPick(p.parsed,x.key)}))} style={{display:'flex',alignItems:'center',gap:5,fontSize:10,padding:'2px 9px',borderRadius:10,cursor:'pointer',fontWeight:x.key===pid.key?700:500,background:x.key===pid.key?'var(--bg-hover)':'transparent',color:x.key===pid.key?'var(--text1)':'var(--text2)',border:'1px solid '+(x.key===pid.key?x.hex:'var(--border)')}}>
+                          <span style={{width:14,height:5,borderRadius:2,background:x.hex,display:'inline-block'}}/>{x.label} · {x.routes.length} line{x.routes.length!==1?'s':''} · p{x.pages.join(', p')}
+                        </button>
+                      ))}
+                    </div>
+                    {pid.guessed&&<div style={{fontSize:10,color:'#fde68a'}}>⚠ No mark-up label matches this node's name — the first colour is selected. Pick the right one above.</div>}
+                    <div style={{display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}}>
+                      <span style={{fontSize:11,color:'var(--text2)'}}><strong style={{color:'var(--text1)'}}>{nSel}</strong> of {pid.cands.length} found items ticked</span>
+                      <div style={{flex:1}}/>
+                      <button className="btn btn-sm" onClick={()=>setSel((s,cs)=>{const o={};cs.forEach(c=>{if(c.tick)o[c.id]=true;});return o;})}>Tick suggested</button>
+                      <button className="btn btn-sm" onClick={()=>setSel((s,cs)=>{const o={};cs.forEach(c=>{o[c.id]=true;});return o;})}>Tick all</button>
+                      <button className="btn btn-sm" onClick={()=>setSel(()=>({}))}>Clear</button>
+                    </div>
+                    <div style={{maxHeight:340,overflowY:'auto',border:'1px solid var(--border)',borderRadius:4}}>
+                      <table className="tbl" style={{minWidth:560}}>
+                        <thead><tr><th style={{width:30}}></th><th>Item on the drawing</th><th style={{width:190}}>Read as</th><th style={{width:190}}>Where it sits</th></tr></thead>
+                        <tbody>
+                          {sheets.map(sh=>(
+                            <React.Fragment key={sh}>
+                              <tr><td colSpan={4} style={{padding:'4px 8px',fontSize:10,fontWeight:700,color:'#fbbf24',background:'#1c1505'}}>{sh} — {pid.cands.filter(c=>c.sheet===sh&&pid.sel[c.id]).length} of {pid.cands.filter(c=>c.sheet===sh).length} ticked</td></tr>
+                              {pid.cands.filter(c=>c.sheet===sh).map(c=>{const cf=PID_CONF[c.conf]||PID_CONF.check;const on=!!pid.sel[c.id];
+                                return(
+                                  <tr key={c.id} onClick={()=>setSel(s=>{const o={...s};if(o[c.id])delete o[c.id];else o[c.id]=true;return o;})} style={{cursor:'pointer',opacity:on?1:0.6}}>
+                                    <td style={{padding:'3px 8px'}}><input type="checkbox" checked={on} readOnly style={{width:'auto'}}/></td>
+                                    <td style={{padding:'3px 8px',fontFamily:'var(--mono)',fontSize:11,color:on?'var(--text1)':'var(--text2)'}}>{c.text}{c.refs&&c.refs.length?<span style={{color:'var(--text3)'}}> → {[...new Set(c.refs)].join(', ')}</span>:null}</td>
+                                    <td style={{padding:'3px 8px',fontSize:11,color:nvKind(c).color}}>{nvKind(c).label}{c.type==='valve'?' (type to confirm)':''}</td>
+                                    <td style={{padding:'3px 8px',fontSize:10,color:cf[1]}}>{c.conf==='other'&&c.other?'nearer '+c.other:c.vessel?'vessel at the nozzle':cf[0]}</td>
+                                  </tr>
+                                );})}
+                            </React.Fragment>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div style={{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap'}}>
+                      <span style={{fontSize:10,color:'var(--text3)',flex:1,minWidth:240,lineHeight:1.5}}>Found from text positions only: untagged valves are listed by their size and rating label, so a check valve and a ball valve look the same, and flow direction follows the way the mark-up line was drawn. Symbols with no label are not found.</span>
+                      {items.length>0&&<label style={{fontSize:11,color:'var(--text2)',display:'flex',alignItems:'center',gap:5,cursor:'pointer',margin:0,textTransform:'none',letterSpacing:0}}><input type="checkbox" checked={pidReplace} onChange={e=>setPidReplace(e.target.checked)} style={{width:'auto'}}/>Replace the current {items.length} item{items.length!==1?'s':''}</label>}
+                      <button className="btn btn-primary btn-sm" disabled={nSel===0} onClick={pidAdd}>{pidReplace&&items.length>0?'Replace with':'Add'} {nSel} item{nSel!==1?'s':''}</button>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          )}
           {items.length===0?(
             <div style={{textAlign:'center',padding:'22px 12px',color:'var(--text3)',fontSize:12,border:'1px dashed var(--border)',borderRadius:6,lineHeight:1.7}}>
               No piping, equipment or instruments listed for this node yet.<br/>
-              <strong style={{color:'#a78bfa'}}>✦ AI Extract Items</strong> reads the node and Study Setup text · <strong style={{color:'#67e8f9'}}>⌕ Scan Node Text</strong> picks up tags without AI · <strong style={{color:'var(--accent)'}}>✎ Edit Items</strong> for manual entry.
+              <strong style={{color:'#fbbf24'}}>📄 Read Marked-Up P&amp;ID</strong> lists what lies on this node's mark-up lines · <strong style={{color:'#a78bfa'}}>✦ AI Extract Items</strong> reads the node and Study Setup text · <strong style={{color:'#67e8f9'}}>⌕ Scan Node Text</strong> picks up tags without AI · <strong style={{color:'var(--accent)'}}>✎ Edit Items</strong> for manual entry.
             </div>
           ):(
-            <div style={{background:'#0e1b2e',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',overflowX:'auto'}}>
-              <NodeSchematic items={items} selId={selId} onSelect={setSelId} citedIds={citedIds} uncreditedIds={uncreditedIds}/>
-            </div>
+            <>
+              {hasGeom&&(
+                <div style={{display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}}>
+                  {[['line','Line diagram (P&ID layout)'],['flow','Flow list']].map(([v,l])=><button key={v} onClick={()=>setView(v)} style={{fontSize:10,padding:'3px 10px',borderRadius:10,cursor:'pointer',fontWeight:view===v?700:500,background:view===v?'var(--accent)':'transparent',color:view===v?'#000':'var(--text2)',border:'1px solid '+(view===v?'var(--accent)':'var(--border)')}}>{l}</button>)}
+                  <span style={{fontSize:10,color:'var(--text3)'}}>{view==='line'?'Drawn from the node mark-up on '+(node.pidGeom.name||'the P&ID')+' — simplified and not to scale, with the sheets joined where a line continues. Arrows appear only where the P&ID states FROM / TO. The P&ID remains the document for the HAZOP.':'The same items listed in flow order, run by run.'}</span>
+                </div>
+              )}
+              <div style={{background:'#0e1b2e',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',overflowX:'auto'}}>
+                {hasGeom&&view==='line'
+                  ?<NodeLineDiagram items={items} geom={node.pidGeom} selId={selId} onSelect={setSelId} citedIds={citedIds} uncreditedIds={uncreditedIds}/>
+                  :<NodeSchematic items={items} selId={selId} onSelect={setSelId} citedIds={citedIds} uncreditedIds={uncreditedIds}/>}
+              </div>
+            </>
           )}
           {items.length>0&&(
             <div style={{display:'flex',gap:12,flexWrap:'wrap',fontSize:9,color:'var(--text3)',alignItems:'center'}}>
@@ -978,6 +1588,8 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
               <span><span style={{color:'#fbbf24'}}>⧓</span> Control valve</span>
               <span><span style={{color:'#4ade80'}}>▲</span> PSV</span>
               <span><span style={{color:'#c4b5fd'}}>○</span> Instrument</span>
+              <span><span style={{color:'#f87171'}}>⬡</span> Tie-in point</span>
+              <span><span style={{color:'#fb923c'}}>▰</span> Off-sheet connector</span>
               {activeDevId&&<span><span style={{color:'#f59e0b'}}>●</span> Cited in the open deviation</span>}
               <span><span style={{color:'#ef4444',fontWeight:800}}>!</span> Protective device not credited</span>
             </div>
@@ -990,6 +1602,7 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
                 <span style={{fontSize:11,color:'var(--text2)'}}>{nvKind(sel).label}</span>
                 {sel.desc&&<span style={{fontSize:11,color:'var(--text3)'}}>· {sel.desc}</span>}
                 {sel.setpoint&&<span style={{fontSize:11,color:'#86efac'}}>· {sel.setpoint}</span>}
+                {sel.sheet&&<span style={{fontSize:11,color:'var(--text3)'}}>· {sel.sheet}</span>}
                 <div style={{flex:1}}/>
                 <button onClick={()=>setSelId(null)} style={{fontSize:10,color:'var(--text3)',background:'none',border:'none',cursor:'pointer'}}>✕ close</button>
               </div>
@@ -1039,19 +1652,20 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
           {edit&&(
             <div style={{borderRadius:6,border:'1px solid var(--border2)',background:'var(--bg-card)',padding:'10px 12px'}}>
               <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8,gap:8,flexWrap:'wrap'}}>
-                <div style={{fontSize:10,color:'var(--text3)',lineHeight:1.5,maxWidth:640}}>List <strong style={{color:'var(--text2)'}}>in-flow</strong> items in flow order (upstream first). <strong style={{color:'var(--text2)'}}>Attached</strong> items (instruments, PSVs, drains, vents) hang off the item named in “Mounted on”, or off the in-flow item listed just before them.</div>
+                <div style={{fontSize:10,color:'var(--text3)',lineHeight:1.5,maxWidth:640}}>List <strong style={{color:'var(--text2)'}}>in-flow</strong> items in flow order (upstream first). <strong style={{color:'var(--text2)'}}>Attached</strong> items (instruments, PSVs, drains, vents) hang off the item named in “Mounted on”, or off the in-flow item listed just before them. An in-flow item continues the run of the item above it; use <strong style={{color:'var(--text2)'}}>Connects from</strong> to start a branch or a separate run, and <strong style={{color:'var(--text2)'}}>Returns to</strong> where a run goes back into an item already listed (loops, recycle).</div>
                 <button className="btn btn-primary btn-sm" onClick={()=>addItem()}>+ Add Item</button>
               </div>
               {items.length>0&&(
                 <div style={{overflowX:'auto'}}>
-                  <table className="tbl" style={{minWidth:820}}>
-                    <thead><tr><th style={{width:52}}>Order</th><th style={{width:120}}>Tag</th><th style={{width:190}}>Type</th><th style={{width:110}}>Position</th><th style={{width:130}}>Mounted on</th><th>Description</th><th style={{width:130}}>Set point / size</th><th style={{width:28}}></th></tr></thead>
+                  <table className="tbl" style={{minWidth:1280}}>
+                    <thead><tr><th style={{width:74}}>Order</th><th style={{width:150}}>Tag</th><th style={{width:170}}>Type</th><th style={{width:96}}>Position</th><th style={{width:120}}>Mounted on</th><th style={{width:150}}>Connects from</th><th style={{width:130}}>Returns to</th><th>Description</th><th style={{width:110}}>Set point / size</th><th style={{width:110}}>Sheet</th><th style={{width:28}}></th></tr></thead>
                     <tbody>
                       {items.map((it,i)=>{
                         const pos=nvPos(it);
                         return(
                           <tr key={it.id} style={{background:it.id===selId?'var(--bg-hover)':'transparent'}}>
                             <td style={{padding:'4px 6px',whiteSpace:'nowrap'}}>
+                              <span style={{fontFamily:'var(--mono)',fontSize:9,color:'var(--text3)',marginRight:3}}>#{i+1}</span>
                               <button disabled={i===0} onClick={()=>move(it.id,-1)} style={{fontSize:10,color:'var(--text2)',padding:'1px 4px',opacity:i===0?0.3:1}}>▲</button>
                               <button disabled={i===items.length-1} onClick={()=>move(it.id,1)} style={{fontSize:10,color:'var(--text2)',padding:'1px 4px',opacity:i===items.length-1?0.3:1}}>▼</button>
                             </td>
@@ -1068,13 +1682,31 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
                               {pos==='attached'?(
                                 <select value={it.on||''} onChange={e=>updItem(it.id,{on:e.target.value})} style={cell}>
                                   <option value="">(item above)</option>
-                                  {it.on&&!inlineTags.some(t=>nvNorm(t)===nvNorm(it.on))&&<option value={it.on}>{it.on} (not in list)</option>}
+                                  {it.on&&!inlineTags.some(t=>nvKeys(t).includes(nvNorm(it.on)))&&<option value={it.on}>{it.on} (not in list)</option>}
                                   {inlineTags.map(t=><option key={t} value={t}>{t}</option>)}
+                                </select>
+                              ):<span style={{fontSize:10,color:'var(--text3)'}}>—</span>}
+                            </td>
+                            <td style={{padding:'4px 6px'}}>
+                              {pos==='inline'?(
+                                <select value={it.from&&(it.from==='-'||inlineOpts.some(o=>o.id===it.from))?it.from:''} onChange={e=>updItem(it.id,{from:e.target.value})} style={cell}>
+                                  <option value="">Item above</option>
+                                  <option value="-">New run (separate / off-sheet)</option>
+                                  {inlineOpts.filter(o=>o.id!==it.id).map(o=><option key={o.id} value={o.id}>Branch from {o.label}</option>)}
+                                </select>
+                              ):<span style={{fontSize:10,color:'var(--text3)'}}>—</span>}
+                            </td>
+                            <td style={{padding:'4px 6px'}}>
+                              {pos==='inline'?(
+                                <select value={it.to&&inlineOpts.some(o=>o.id===it.to)?it.to:''} onChange={e=>updItem(it.id,{to:e.target.value})} style={cell}>
+                                  <option value="">—</option>
+                                  {inlineOpts.filter(o=>o.id!==it.id).map(o=><option key={o.id} value={o.id}>{o.label}</option>)}
                                 </select>
                               ):<span style={{fontSize:10,color:'var(--text3)'}}>—</span>}
                             </td>
                             <td style={{padding:'4px 6px'}}><input value={it.desc||''} onChange={e=>updItem(it.id,{desc:e.target.value})} placeholder="e.g. Separator oil outlet" style={cell}/></td>
                             <td style={{padding:'4px 6px'}}><input value={it.setpoint||''} onChange={e=>updItem(it.id,{setpoint:e.target.value})} placeholder="e.g. 12 barg / FC" style={cell}/></td>
+                            <td style={{padding:'4px 6px'}}><input value={it.sheet||''} onChange={e=>updItem(it.id,{sheet:e.target.value})} placeholder="e.g. Sht 041" style={cell}/></td>
                             <td style={{padding:'4px 6px'}}><button onClick={()=>delItem(it.id)} style={{fontSize:11,color:'#ef4444'}}>✕</button></td>
                           </tr>
                         );
@@ -1092,8 +1724,8 @@ const NodeVisualPanel=({node,setItems,deviations,bowties,study,apiKey,aiModel,ac
 };
 // ── NODE MANAGER ─────────────────────────────────────────────────────
 const NodesView=({nodes,setNodes,deviations,setDeviations,apiKey,aiModel,study,bowties})=>{
-  const [form,setForm]=useState({name:'',type:'Pipe',description:'',designIntent:'',fluid:'',conditions:''});
-  const add=()=>{if(!form.name.trim())return;setNodes(n=>[...n,{...form,id:uid()}]);setForm({name:'',type:'Pipe',description:'',designIntent:'',fluid:'',conditions:''});};
+  const [form,setForm]=useState({name:'',description:'',designIntent:'',fluid:'',conditions:''});
+  const add=()=>{if(!form.name.trim())return;setNodes(n=>[...n,{...form,id:uid()}]);setForm({name:'',description:'',designIntent:'',fluid:'',conditions:''});};
   const del=id=>{if(!window.confirm('Delete this node and all its deviations?'))return;setNodes(n=>n.filter(x=>x.id!==id));setDeviations(d=>d.filter(x=>x.nodeId!==id));};
   /* ── R2S-ENH: AI pipeline — extract nodes & generate deviations ── */
   const [aiBusy,setAiBusy]=useState('');
@@ -1114,8 +1746,8 @@ const NodesView=({nodes,setNodes,deviations,setDeviations,apiKey,aiModel,study,b
         (study.processControls?'\n\nPROCESS CONTROLS:\n'+study.processControls:'')+
         (study.protectiveDevices?'\n\nPROTECTIVE DEVICES:\n'+study.protectiveDevices:'')+
         '\n\nIdentify up to 6 HAZOP nodes covering the full flow path. Node types: Pipe, Vessel, Pump, Compressor, Heat Exchanger, Reactor, Storage Tank, Control Loop, Utility, Other.'+
-        '\nJSON: {"nodes":[{"name":"Node-1: ...","type":"Vessel","fluid":"...","conditions":"design/operating conditions & trip set points","designIntent":"...","description":"boundary from ... to ..., equipment & instrument tags included"}]}');
-      const newN=(parsed.nodes||[]).map(n=>({id:uid(),name:n.name||'',type:n.type||'Other',fluid:n.fluid||'',conditions:n.conditions||'',designIntent:n.designIntent||'',description:n.description||''}));
+        '\nJSON: {"nodes":[{"name":"Node-1: ...","fluid":"...","conditions":"design/operating conditions & trip set points","designIntent":"...","description":"boundary from ... to ..., equipment & instrument tags included"}]}');
+      const newN=(parsed.nodes||[]).map(n=>({id:uid(),name:n.name||'',fluid:n.fluid||'',conditions:n.conditions||'',designIntent:n.designIntent||'',description:n.description||''}));
       if(newN.length===0)throw new Error('No nodes returned — refine the process description and retry.');
       setNodes(prev=>[...prev,...newN]);
     }catch(e){if(e.message!=='no-key')setAiErr(e.message||'AI extraction failed.');}
@@ -1126,7 +1758,7 @@ const NodesView=({nodes,setNodes,deviations,setDeviations,apiKey,aiModel,study,b
     try{
       const parsed=await aiCall(
         'You are a HAZOP facilitator working to IEC 61882. Propose deviations using ONLY the given guide words and parameters. Return only valid compact JSON.',
-        'Node: '+nd.name+' | Type: '+nd.type+' | Fluid: '+(nd.fluid||'')+' | Conditions: '+(nd.conditions||'')+
+        'Node: '+nd.name+' | Fluid: '+(nd.fluid||'')+' | Conditions: '+(nd.conditions||'')+
         '\nDesign intent: '+(nd.designIntent||'')+'\nBoundary / equipment: '+(nd.description||'')+
         '\n\nGuide words (use EXACTLY these strings): '+GUIDE_WORDS.join(', ')+
         '\nParameters (use EXACTLY these strings): '+PARAMETERS.join(', ')+
@@ -1161,14 +1793,7 @@ const NodesView=({nodes,setNodes,deviations,setDeviations,apiKey,aiModel,study,b
       </div>
       <div className="card">
         <div style={{fontSize:14,fontFamily:'var(--disp)',fontWeight:700,color:'var(--accent)',marginBottom:14,textTransform:'uppercase',letterSpacing:'0.06em'}}>Add Study Node / Section</div>
-        <div className="form-row form-row-2">
-          <div className="form-group"><label>Node Name *</label><input value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))} placeholder="e.g. Crude pre-heater feed line"/></div>
-          <div className="form-group"><label>Node Type</label>
-            <select value={form.type} onChange={e=>setForm(f=>({...f,type:e.target.value}))}>
-              {['Pipe','Vessel','Pump','Compressor','Heat Exchanger','Reactor','Storage Tank','Control Loop','Utility','Other'].map(t=><option key={t}>{t}</option>)}
-            </select>
-          </div>
-        </div>
+        <div className="form-group"><label>Node Name *</label><input value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))} placeholder="e.g. Crude pre-heater feed line"/></div>
         <div className="form-row form-row-2">
           <div className="form-group"><label>Process Fluid / Material</label><input value={form.fluid} onChange={e=>setForm(f=>({...f,fluid:e.target.value}))} placeholder="e.g. Crude oil with H₂S, CO₂"/></div>
           <div className="form-group"><label>Design / Operating Conditions</label><input value={form.conditions} onChange={e=>setForm(f=>({...f,conditions:e.target.value}))} placeholder="e.g. 65°C, 12 barg, 5000 BPD"/></div>
@@ -1188,7 +1813,6 @@ const NodesView=({nodes,setNodes,deviations,setDeviations,apiKey,aiModel,study,b
                 <div>
                   <span style={{fontFamily:'var(--mono)',fontSize:11,color:'var(--text3)',marginRight:8}}>N{i+1}</span>
                   <strong style={{fontSize:14,color:'var(--text1)'}}>{nd.name}</strong>
-                  <span style={{marginLeft:10,fontSize:11,color:'var(--accent)',background:'var(--accent-dim)',padding:'2px 7px',borderRadius:10}}>{nd.type}</span>
                 </div>
                 <div style={{display:'flex',gap:6,flexShrink:0}}>
                   <button className="btn btn-ai btn-sm" disabled={aiBusy==='dev-'+nd.id} onClick={()=>genDevsAI(nd)}>
@@ -1200,7 +1824,7 @@ const NodesView=({nodes,setNodes,deviations,setDeviations,apiKey,aiModel,study,b
               {nd.fluid&&<div style={{fontSize:12,color:'var(--text2)',marginBottom:3}}><strong>Fluid:</strong> {nd.fluid}{nd.conditions&&' · '+nd.conditions}</div>}
               {nd.designIntent&&<div style={{fontSize:12,color:'var(--text3)',marginBottom:3}}>{nd.designIntent.substring(0,120)}</div>}
               <div style={{fontSize:11,color:'var(--text3)',marginTop:4,marginBottom:10}}>{devCount} deviation{devCount!==1?'s':''} defined</div>
-              <NodeVisualPanel node={nd} setItems={fn=>setNodes(ns=>ns.map(n=>n.id===nd.id?{...n,items:fn(nvItems(n))}:n))} deviations={deviations} bowties={bowties} study={study} apiKey={apiKey} aiModel={aiModel}/>
+              <NodeVisualPanel node={nd} setItems={fn=>setNodes(ns=>ns.map(n=>n.id===nd.id?{...n,items:fn(nvItems(n))}:n))} setGeom={fn=>setNodes(ns=>ns.map(n=>n.id===nd.id?{...n,pidGeom:fn(n.pidGeom)}:n))} deviations={deviations} bowties={bowties} study={study} apiKey={apiKey} aiModel={aiModel}/>
             </div>
           );
         })
@@ -2191,7 +2815,7 @@ const WorksheetView=({nodes,setNodes,bowties,deviations,setDeviations,apiKey,aiM
     setAutoMsg('');setAutoBusy(false);
   };
   /* R2S-VIS: one panel instance shared by both layouts below */
-  const nodeVisual=activeNode?<NodeVisualPanel key={activeNode.id} node={activeNode} setItems={fn=>setNodes(ns=>ns.map(n=>n.id===activeNode.id?{...n,items:fn(nvItems(n))}:n))} deviations={deviations} bowties={bowties} study={study} apiKey={apiKey} aiModel={aiModel} activeDevId={activeDevId} onOpenDeviation={id=>{setActiveDevId(id);setShowSuggest(false);}} open={showVis} onToggle={()=>setShowVis(v=>!v)}/>:null;
+  const nodeVisual=activeNode?<NodeVisualPanel key={activeNode.id} node={activeNode} setItems={fn=>setNodes(ns=>ns.map(n=>n.id===activeNode.id?{...n,items:fn(nvItems(n))}:n))} setGeom={fn=>setNodes(ns=>ns.map(n=>n.id===activeNode.id?{...n,pidGeom:fn(n.pidGeom)}:n))} deviations={deviations} bowties={bowties} study={study} apiKey={apiKey} aiModel={aiModel} activeDevId={activeDevId} onOpenDeviation={id=>{setActiveDevId(id);setShowSuggest(false);}} open={showVis} onToggle={()=>setShowVis(v=>!v)}/>:null;
   return(
     <>
     <div className="main" style={{display:'flex',flex:1,overflow:'hidden'}}>
@@ -2531,8 +3155,6 @@ const ReportView=({study,nodes,deviations,activeNodeId})=>{
       [],
       ['Scope & Objectives',study.scope||''],
       ['Assumptions & Exclusions',study.assumptions||''],
-      ['SCT Definition & Scope (SCTA)',study.sctDefinition||''],
-      ['HF / Operations Representative',study.hfRepresentative||''],
       [],
       ['TEAM MEMBERS'],['#','Name','Role','Discipline']
     ];
@@ -2563,10 +3185,10 @@ const ReportView=({study,nodes,deviations,activeNodeId})=>{
     ws2['!cols']=[{wch:8},{wch:22},{wch:28},{wch:45},{wch:18},{wch:12},{wch:12}];
     XLSX.utils.book_append_sheet(wb,ws2,'Recommendations');
     /* ── R2S-VIS: node item list with worksheet citation counts ── */
-    const itData=[['Node','Tag','Type','Position','Mounted On','Description','Set Point / Size','Times Cited In Worksheet','Credited As Safeguard / Barrier']];
-    nodes.forEach(n=>nvItems(n).forEach(it=>{const refs=it.tag?nvRefs(it.tag,n.id,deviations,null):[];
-      itData.push([n.name||'',it.tag||'',nvKind(it).label,nvPos(it)==='inline'?'In flow':'Attached',it.on||'',it.desc||'',it.setpoint||'',refs.length,refs.some(r=>r.type==='Safeguard'||r.type==='Mitigation Barrier')?'YES':'']);}));
-    if(itData.length>1){const ws3=XLSX.utils.aoa_to_sheet(itData);ws3['!cols']=[{wch:26},{wch:16},{wch:28},{wch:10},{wch:14},{wch:34},{wch:18},{wch:12},{wch:14}];XLSX.utils.book_append_sheet(wb,ws3,'Node Items');}
+    const itData=[['Node','No.','Tag','Type','Position','Mounted On','Connects From','Returns To','Description','Set Point / Size','P&ID Sheet','Times Cited In Worksheet','Credited As Safeguard / Barrier']];
+    nodes.forEach(n=>{const all=nvItems(n);const ref=id=>{const j=all.findIndex(x=>x.id===id);return j<0?'':'#'+(j+1)+' '+(all[j].tag||all[j].setpoint||nvKind(all[j]).label);};all.forEach((it,ix)=>{const refs=it.tag?nvRefs(it.tag,n.id,deviations,null):[];
+      itData.push([n.name||'',ix+1,it.tag||'',nvKind(it).label,nvPos(it)==='inline'?'In flow':'Attached',it.on||'',nvPos(it)!=='inline'?'':it.from==='-'?'New run':ref(it.from),nvPos(it)==='inline'?ref(it.to):'',it.desc||'',it.setpoint||'',it.sheet||'',refs.length,refs.some(r=>r.type==='Safeguard'||r.type==='Mitigation Barrier')?'YES':'']);});});
+    if(itData.length>1){const ws3=XLSX.utils.aoa_to_sheet(itData);ws3['!cols']=[{wch:26},{wch:5},{wch:24},{wch:26},{wch:10},{wch:18},{wch:22},{wch:22},{wch:34},{wch:16},{wch:16},{wch:12},{wch:14}];XLSX.utils.book_append_sheet(wb,ws3,'Node Items');}
     const fname='HAZOP_'+((study.projectName||'study').replace(/\s+/g,'_'))+'_'+new Date().toISOString().split('T')[0]+'.xlsx';
     XLSX.writeFile(wb,fname);
   };
@@ -4002,7 +4624,7 @@ const SCTAView=({nodes,deviations,scta,setScta,bowties,apiKey,aiModel,study})=>{
     const wb=XLSX.utils.book_new();
     const reg=[['SAFETY CRITICAL TASK REGISTER — '+(study.projectName||'Project')],
       ['Per EI Guidance on human factors safety critical task analysis (2011)'],
-      ['SCT Definition & Scope: '+(study.sctDefinition||'not recorded')],
+      ...(study.sctDefinition?[['SCT Definition & Scope: '+study.sctDefinition]]:[]),
       [],
       ['#','Source','Task','Category','Role','Procedure Ref','HAZOP Context / Linked Cause','Consequence of Human Failure (H/M/L)','Level of Human Involvement (H/M/L)','SCTA Priority (EI Fig 2)','Analysed?']];
     register.forEach((r,i)=>{
